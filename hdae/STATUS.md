@@ -1,3 +1,12 @@
+# Active: unified configuration
+
+Owner approved implementation of [Gate 9](gates-todo/9-unified-configuration/GATE.md)
+on `hdae/unified-configuration`. System TOML leaves override user leaves; no
+separate defaults/locks sections. Implementation and verification in progress.
+Active skill: `.agents/skills/hdae-development/SKILL.md`; reload after context
+shift required. Next action: typed registry, store and CLI. Stop at tested PR
+for owner review; do not merge. Older checkpoints below are historical.
+
 # Login startup delay and looping branding
 
 Removed OLM's fixed 3.4-second post-authentication sleep and up-to-three-second
