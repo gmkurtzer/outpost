@@ -7,7 +7,7 @@ case "$DESTDIR" in /|'') echo 'refusing an empty or live-root DESTDIR' >&2; exit
 bin="$DESTDIR/usr/bin"
 sbin="$DESTDIR/usr/sbin"
 install -d "$bin" "$sbin" "$DESTDIR/usr/libexec/outpost/ptyxis-compat"
-for binary in outpost-flatpak outpost-compositor outpost-shell outpost-greeter outpost-extensionctl \
+for binary in outpost outpost-flatpak outpost-compositor outpost-shell outpost-greeter outpost-extensionctl \
     outpost-workspace-supervisor outpost-editor outpost-minesweeper outpost-pinball outpost-solitaire; do
     install -m 0755 "$CARGO_TARGET_DIR/release/$binary" "$bin/"
 done

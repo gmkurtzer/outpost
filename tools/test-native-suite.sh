@@ -55,4 +55,5 @@ dbus-run-session -- sh tools/test-login-splash.sh "$(cat "$artifacts/outpost-gre
 for test in tests::lock_screen_uses_animated_logo_and_keeps_password_focus focus::tests::credential_focus_handles_login_unlock_and_form_return banner::tests::native_markdown_banner_is_bounded tests::banner_line_breaks_scroll_inside_a_bounded_overlay tests::login_feedback_keeps_the_button_and_form_geometry_stable tests::a_long_question_wraps_in_the_form tests::the_next_answer_starts_hidden tests::login_settings_use_native_menu_dropdowns_and_switches; do
     dbus-run-session -- sh tools/test-login-splash.sh "$(cat "$artifacts/outpost-greeter-executable")" "$test" >>"$artifacts/greeter-ui.log" 2>&1 || { cat "$artifacts/greeter-ui.log"; exit 1; }
 done
+sh tools/test-configuration.sh "$CARGO_TARGET_DIR/debug/outpost" "$(cat "$artifacts/outpost-shell-executable")" >"$artifacts/configuration.log" 2>&1 || { cat "$artifacts/configuration.log"; exit 1; }
 printf '%s\n' 'Native model and isolated GTK component suite passed.'

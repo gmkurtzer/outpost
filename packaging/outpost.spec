@@ -106,6 +106,7 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %license LICENSE NOTICE THIRD-PARTY-NOTICES.md design/solar/CREDITS.md
 %license %{_licensedir}/%{name}/vendor/
 %doc packaging/README.md
+/usr/bin/outpost
 /usr/bin/outpost-*
 /usr/sbin/outpost-*
 /usr/libexec/outpost-example-extension

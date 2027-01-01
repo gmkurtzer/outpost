@@ -39,23 +39,63 @@ must not create a second store for that data. Runtime inventories are not settin
 3. Packaging, documentation, regression evidence and delivery.
 
 ## Completed work
-- [x] Owner alignment; inspect related open PRs (#97 relevant; #92/#94/#98/#99 unrelated).
+- [x] Owner alignment; reviewed related PRs (#97 relevant; #92/#94/#98/#99 unrelated).
+- [x] Typed registry, atomic store, explicit personal/system CLI and strict validation.
+- [x] Desktop reload, Workspace policy integration, managed GTK presentation.
+- [x] Legacy preference/monitor migration retaining Workspace runtime state and personal choices.
+- [x] Package the CLI under `/usr/bin/outpost`; document ownership, keys and timing.
+- [x] Native permission/GTK test and discoverable real-session CLI regression in existing CI lanes.
 
-## Remaining work
-- [x] Initial typed registry, atomic store, CLI and leaf precedence tests.
-- [ ] A1-A6 integration and full verification.
-- [ ] Final human review of runnable behavior.
+## Evidence
+- A1–A3: platform tests: 50 library, 3 extension CLI, 1 configuration CLI; passed on
+  macOS and Rocky Linux 10 ARM64. Includes malformed/unknown keys, cross-layer
+  shortcut conflicts, root denial reaching sealed Workspace policy, independent
+  leaves, concurrent atomic writes and preserving choices underneath overrides.
+- A4–A5: Rocky compositor 337 passed (15 optional ignored); shell 92 passed
+  (47 optional ignored); login-manager 44+7 passed; Workspace 40+1+1+21+2 passed
+  (2 optional ignored). Strict all-target Clippy passed for all five affected crates.
+- Actual root-owned files: `tools/test-configuration.sh` verifies CLI precedence,
+  locked-write denial, unrelated edits, unsafe permissions rejected, restoration
+  after override removal and native managed GTK rows. Broader Settings GTK suite passed.
+- `features/configuration::test_configuration_reload_and_override`: real OLM login,
+  live CLI change, root override, write denial, malformed reload retains prior
+  desktop state, removal restores personal choice, logout; passed in 11 seconds.
+- Full `tools/gui/build-local-session.sh` release build and staged installation
+  passed on isolated Rocky VM port 2223. Installed CLI is `/usr/bin/outpost`.
+- `make test-e2e-harness` passed including discovery of the new module.
+- The existing appearance-persistence test initially read obsolete preferences.conf;
+  updated its assertion to the CLI and reset/migrate the disposable fixture each run.
+  Final real-session rerun passed in 19 seconds; the final permissions/native GTK
+  rerun also passed.
 
-## Delivery and review
-Branch: `hdae/unified-configuration`, base main. Dedicated PR referencing #97;
-no merge or closure of contributor PRs. Signed-off coherent commits.
-Owner authorized autonomous build/test iteration, not automatic gate closure.
-Keep gate open for final human review. Runtime test VM only; no laptop deployment.
+## Decisions and limitations
+- Incorporated #97's backend enforcement and managed-control goals; did not merge
+  its two-key legacy policy format. Posted the integration direction on #97.
+- Internal `[state]` retains existing Workspace inventory/isolation/share/window
+  records during migration. It is not a public CLI settings namespace.
+- External services and login-manager/PAM configuration retain their existing owners.
+- Display CLI layout changes take effect at next login; guarded GUI trial remains.
+  Already-open Settings controls may need reopening to refresh managed presentation.
+- CLI and GUI validation use the same registry; unavailable artwork is rejected by
+  the compositor before applying. Runtime settings errors retain the previous model
+  and retry. Imported file availability still depends on the target machine.
+- Test-only GTK display fixtures are separate from full-session input evidence.
+  No physical hardware, screen-reader, RPM upgrade, or hosted Actions pass is claimed.
+- No laptop or demo VM deployment. Only the disposable test VM was installed.
 
-## Evidence and recovery
-Platform tests: 44 library, 3 extension CLI and 1 configuration CLI test pass;
-strict all-target Clippy passes on macOS. Initial compositor and shell checks
-pass on isolated Rocky VM port 2223. GTK behavior, migration completeness and
-reload regression tests remain in progress; gate is partial. Active skill: hdae-development via
-`.agents/skills/hdae-development/SKILL.md`; reload after context shift required.
-Next action: implement typed store and CLI, then integrate existing owners.
+## Remaining work and review
+- [x] Final appearance persistence and permission/native GTK reruns passed.
+- [ ] Publish branch/PR and observe hosted CI once explicitly authorized.
+- [ ] Final owner review of runnable behavior; gate remains open.
+
+## Delivery and recovery
+Branch `hdae/unified-configuration`, base `93dc767eae7ef1cd48598a938538fa49122283ec`.
+Signed-off commits: `a6811f6` gate, `94e525f` store/CLI, `8c948f1` native integration.
+Packaging, tests and evidence are included in the final delivery-artifact commit. Intended dedicated PR
+references #97 without closing or merging it. Repository AGENTS.md requires
+explicit publication authorization, which this build request did not supply.
+Owner authorized autonomous implementation/testing, not automatic gate closure.
+Active skill `.agents/skills/hdae-development/SKILL.md`; complete reload and
+checkpoint recovery required after context shift. Next action: owner review and explicit authorization to publish the branch/PR.
+Implementation and local verification are complete; publication/hosted CI and
+human acceptance remain pending, so the gate is not closed.

@@ -310,8 +310,8 @@ class SessionDesktop(WorkspaceChecks, workspace_gui.Desktop):
         self.key('ret')
         self.keyboard_focus(frame, name, 'toggle button')
         self.key('spc')
-        self.wait(lambda: 'workspace.1.appearance=' + name.lower() in self.guest(
-            'cat /home/outpost/.config/outpost/preferences.conf'), 'appearance saved')
+        self.wait(lambda: '"' + name.lower() + '" [user]' in self.guest(
+            'outpost config get workspaces.1.theme'), 'appearance saved')
         self.capture('appearance-' + name.lower())
         self.close_settings()
 

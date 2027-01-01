@@ -556,3 +556,21 @@ The compositor retains an exclusive runtime-directory lock before touching share
 control sockets or inventories; a second owner fails without disturbing the first.
 Overview visibility for drawing is independent of scene-modal input exclusion, so
 menus and confirmations do not erase persistent footer/status controls.
+
+## Unified configuration
+
+Gate 9 introduces a typed TOML registry in outpost-platform. System leaves in
+`/etc/outpost/config.toml` override personal leaves in the XDG configuration file;
+presence is enforcement, not an administrator default. Omitted sibling leaves
+remain user-controlled. The root CLI uses explicit `--system`, and desktop writes
+preserve saved personal values beneath overrides. Existing Workspace sealing and
+supervision enforce authority policy; GTK managed rows are presentation only.
+Existing service-owned data stays with its service. See
+[configuration](../docs/CONFIGURATION.md) for keys, migration and timing.
+
+The configuration adapter pins the upstream `toml` parser/writer (1.2.3) and
+`rustix` (1.1.6) filesystem/process APIs. TOML supplies strict typed nested
+serialization; rustix supplies safe advisory locking and effective UID checks
+without local unsafe code or command invocation. Outpost integration maintainers
+own their updates and lockfiles. Removing these adapters requires replacing the
+configuration format/atomic coordination, not the compositor or GTK renderer.

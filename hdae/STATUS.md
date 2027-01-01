@@ -1,13 +1,17 @@
 # Active: unified configuration
 
-Owner approved implementation of [Gate 9](gates-todo/9-unified-configuration/GATE.md)
-on `hdae/unified-configuration`. System TOML leaves override user leaves; no
-separate defaults/locks sections. Implementation and verification in progress.
-Active skill: `.agents/skills/hdae-development/SKILL.md`; reload after context
-shift required. Core store/CLI tests and strict Clippy pass locally. Desktop
-integration is uncommitted; initial Rocky native checks pass. Next action: test
-migration and live reload, complete managed controls, packaging and docs. Stop at tested PR
-for owner review; do not merge. Older checkpoints below are historical.
+Owner approved [Gate 9](gates-todo/9-unified-configuration/GATE.md) on
+`hdae/unified-configuration`. Typed TOML registry/CLI, desktop persistence and
+reload, Workspace policy, managed controls and migration are implemented.
+Core and affected native suites and strict Clippy pass. The real OLM session
+configuration override/failure/restoration test passed in 11 seconds. Complete
+release build and staged install passed on isolated Rocky VM 2223.
+Final ordinary appearance persistence passed in 19 seconds; real-permissions
+and native GTK reruns passed.
+The gate manifest owns detailed evidence and limitations. Next: owner review and explicit authorization to publish the dedicated branch/PR. No publication,
+merge, laptop or demo deployment authorized. Active skill discovery:
+`.agents/skills/hdae-development/SKILL.md`; complete reload required after context
+shift. Older checkpoints below are historical.
 
 # Login startup delay and looping branding
 
