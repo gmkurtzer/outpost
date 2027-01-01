@@ -42,7 +42,8 @@ must not create a second store for that data. Runtime inventories are not settin
 - [x] Owner alignment; inspect related open PRs (#97 relevant; #92/#94/#98/#99 unrelated).
 
 ## Remaining work
-- [ ] A1-A6 implementation and verification.
+- [x] Initial typed registry, atomic store, CLI and leaf precedence tests.
+- [ ] A1-A6 integration and full verification.
 - [ ] Final human review of runnable behavior.
 
 ## Delivery and review
@@ -52,6 +53,9 @@ Owner authorized autonomous build/test iteration, not automatic gate closure.
 Keep gate open for final human review. Runtime test VM only; no laptop deployment.
 
 ## Evidence and recovery
-Implementation not yet verified. Active skill: hdae-development via
+Platform tests: 44 library, 3 extension CLI and 1 configuration CLI test pass;
+strict all-target Clippy passes on macOS. Initial compositor and shell checks
+pass on isolated Rocky VM port 2223. GTK behavior, migration completeness and
+reload regression tests remain in progress; gate is partial. Active skill: hdae-development via
 `.agents/skills/hdae-development/SKILL.md`; reload after context shift required.
 Next action: implement typed store and CLI, then integrate existing owners.

@@ -4,7 +4,9 @@ Owner approved implementation of [Gate 9](gates-todo/9-unified-configuration/GAT
 on `hdae/unified-configuration`. System TOML leaves override user leaves; no
 separate defaults/locks sections. Implementation and verification in progress.
 Active skill: `.agents/skills/hdae-development/SKILL.md`; reload after context
-shift required. Next action: typed registry, store and CLI. Stop at tested PR
+shift required. Core store/CLI tests and strict Clippy pass locally. Desktop
+integration is uncommitted; initial Rocky native checks pass. Next action: test
+migration and live reload, complete managed controls, packaging and docs. Stop at tested PR
 for owner review; do not merge. Older checkpoints below are historical.
 
 # Login startup delay and looping branding

@@ -1,0 +1,54 @@
+use std::{fs, process::Command};
+#[test]
+fn personal_cli_roundtrip_and_invalid_write_preserves_file() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-cli-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_outpost"))
+            .env("XDG_CONFIG_HOME", &dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let result = run(&["config", "set", "overview.settings.scroll_speed", "fast"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result = run(&["config", "get", "overview.settings.scroll_speed"]);
+    assert!(String::from_utf8_lossy(&result.stdout).contains("fast\" [user]"));
+    let path = dir.join("outpost/config.toml");
+    let before = fs::read(&path).unwrap();
+    assert!(
+        !run(&["config", "set", "overview.settings.scroll_speed", "warp"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(run(&["config", "validate"]).status.success());
+    assert!(
+        run(&["config", "unset", "overview.settings.scroll_speed"])
+            .status
+            .success()
+    );
+    assert!(
+        String::from_utf8_lossy(&run(&["config", "get", "overview.settings.scroll_speed"]).stdout)
+            .contains("standard\" [default]")
+    );
+    assert!(
+        !run(&[
+            "config",
+            "--system",
+            "set",
+            "overview.settings.high_contrast",
+            "true"
+        ])
+        .status
+        .success()
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
