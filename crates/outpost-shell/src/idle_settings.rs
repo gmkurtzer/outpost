@@ -1,7 +1,7 @@
 use super::*;
 use outpost_platform::idle::{CORNERS, CornerAction, Settings, SleepMode};
 fn saved() -> Settings {
-    Settings::parse(&fs::read_to_string(preferences_path()).unwrap_or_default())
+    Settings::parse(&read_preferences().unwrap_or_default())
 }
 pub fn timeout_row(title: &str, detail: &str, key: &str, current: Option<u32>) -> GtkBox {
     let mut choices = vec![

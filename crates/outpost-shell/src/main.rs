@@ -733,11 +733,41 @@ fn window_state_path(workspace: usize) -> PathBuf {
 }
 
 fn preferences_path() -> PathBuf {
-    if let Some(config_home) = env::var_os("XDG_CONFIG_HOME") {
-        return PathBuf::from(config_home).join("outpost/preferences.conf");
+    outpost_platform::config::user_path()
+}
+fn read_preferences() -> std::io::Result<String> {
+    #[cfg(test)]
+    if let Ok(text) = fs::read_to_string(preferences_path())
+        && !text.contains("schema_version")
+    {
+        return Ok(text);
     }
-    PathBuf::from(env::var_os("HOME").unwrap_or_else(|| "/home/outpost".into()))
-        .join(".config/outpost/preferences.conf")
+    outpost_platform::config::display_legacy(&preferences_path())
+}
+fn managed_command(command: &str) -> bool {
+    let workspace = env::args()
+        .nth(1)
+        .and_then(|s| s.parse::<usize>().ok())
+        .and_then(|n| n.checked_sub(1));
+    let words = command.split_whitespace().collect::<Vec<_>>();
+    let keys = outpost_platform::config::command_keys(&words, workspace);
+    if keys.is_empty() {
+        return false;
+    }
+    outpost_platform::config::system()
+        .map(|s| keys.iter().any(|key| s.values.contains_key(key)))
+        .unwrap_or(true)
+}
+fn managed_row(title: &str, detail: &str, value: &str) -> GtkBox {
+    let row = GtkBox::new(Orientation::Vertical, 4);
+    row.add_css_class("outpost-setting-row");
+    for text in [title, detail, value, "Managed by your administrator"] {
+        let label = Label::new(Some(text));
+        label.set_halign(Align::Start);
+        label.set_wrap(true);
+        row.append(&label);
+    }
+    row
 }
 
 fn imported_background_selection(path: &Path) -> Result<String, String> {
@@ -1027,7 +1057,7 @@ fn scoped_preference(contents: &str, workspace: usize, field: &str) -> Option<St
 fn shell_customization(
     workspace: usize,
 ) -> (Appearance, outpost_tokens::Theme, outpost_tokens::Accent) {
-    let contents = fs::read_to_string(preferences_path()).unwrap_or_default();
+    let contents = read_preferences().unwrap_or_default();
     let value = |field: &str, variable: &str| {
         scoped_preference(&contents, workspace, field)
             .or_else(|| env::var(variable).ok())
@@ -1063,17 +1093,22 @@ fn watch_shell_appearance(
         let desktop = gtk::gio::Settings::new("org.gnome.desktop.interface");
         settings.set_gtk_enable_animations(desktop.boolean("enable-animations"));
     });
-    let file = gtk::gio::File::for_path(preferences_path());
-    if let Ok(monitor) = file.monitor_file(
-        gtk::gio::FileMonitorFlags::NONE,
-        None::<&gtk::gio::Cancellable>,
-    ) {
-        let keep = monitor.clone();
-        let update = Rc::clone(&update);
-        monitor.connect_changed(move |_, _, _, _| {
-            let _ = &keep;
-            update();
-        });
+    for path in [
+        preferences_path(),
+        PathBuf::from(outpost_platform::config::SYSTEM),
+    ] {
+        let file = gtk::gio::File::for_path(path);
+        if let Ok(monitor) = file.monitor_file(
+            gtk::gio::FileMonitorFlags::NONE,
+            None::<&gtk::gio::Cancellable>,
+        ) {
+            let keep = monitor.clone();
+            let update = Rc::clone(&update);
+            monitor.connect_changed(move |_, _, _, _| {
+                let _ = &keep;
+                update();
+            });
+        }
     }
     for schema in [
         "org.gnome.desktop.a11y.interface",
@@ -3405,27 +3440,48 @@ fn settings_panel_for(workspace: usize, system: bool) -> (GtkBox, SettingsSelect
     body.set_margin_top(6);
     let navigation = GtkBox::new(Orientation::Vertical, 6);
     navigation.set_size_request(180, -1);
-    let appearance = env::var("OUTPOST_APPEARANCE").unwrap_or_else(|_| "dark".to_owned());
-    let saved = fs::read_to_string(preferences_path()).unwrap_or_default();
+    let saved = read_preferences().unwrap_or_default();
+    let value = |key: &str, variable: &str, fallback: &str, scoped: bool| {
+        scoped_preference(&saved, if scoped { workspace } else { 0 }, key)
+            .or_else(|| env::var(variable).ok())
+            .unwrap_or_else(|| fallback.into())
+    };
+    let appearance = value("appearance", "OUTPOST_APPEARANCE", "dark", true);
     let workspace_background = current_background(&saved, workspace, false);
     let overview_background = current_background(&saved, 0, true);
-    let application_scale_percent = env::var("OUTPOST_APPLICATION_SCALE_PERCENT")
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-        .filter(|percent| APPLICATION_SCALE_STEPS.contains(percent))
-        .unwrap_or(100);
-    let reduced_motion = env::var("OUTPOST_REDUCED_MOTION").unwrap_or_default() == "enabled";
-    let high_contrast = env::var("OUTPOST_HIGH_CONTRAST").unwrap_or_default() == "enabled";
-    let scroll_speed = env::var("OUTPOST_SCROLL_SPEED").unwrap_or_else(|_| "standard".to_owned());
-    let natural_scroll =
-        env::var("OUTPOST_NATURAL_SCROLL").unwrap_or_else(|_| "enabled".to_owned());
-    let notification_location =
-        env::var("OUTPOST_NOTIFICATION_LOCATION").unwrap_or_else(|_| "top-right".to_owned());
-    let notification_duration =
-        env::var("OUTPOST_NOTIFICATION_DURATION").unwrap_or_else(|_| "standard".to_owned());
-    let layout = env::var("OUTPOST_LAYOUT").unwrap_or_else(|_| "floating".to_owned());
-    let focus = env::var("OUTPOST_FOCUS").unwrap_or_else(|_| "pointer".to_owned());
-    let placement = env::var("OUTPOST_PLACEMENT").unwrap_or_else(|_| "efficient".to_owned());
+    let application_scale_percent = value(
+        "application-scale-percent",
+        "OUTPOST_APPLICATION_SCALE_PERCENT",
+        "100",
+        false,
+    )
+    .parse::<u16>()
+    .unwrap_or(100);
+    let reduced_motion = value(
+        "reduced-motion",
+        "OUTPOST_REDUCED_MOTION",
+        "disabled",
+        false,
+    ) == "enabled";
+    let high_contrast =
+        value("high-contrast", "OUTPOST_HIGH_CONTRAST", "disabled", false) == "enabled";
+    let scroll_speed = value("scroll-speed", "OUTPOST_SCROLL_SPEED", "standard", false);
+    let natural_scroll = value("natural-scroll", "OUTPOST_NATURAL_SCROLL", "enabled", false);
+    let notification_location = value(
+        "notification-location",
+        "OUTPOST_NOTIFICATION_LOCATION",
+        "top-right",
+        false,
+    );
+    let notification_duration = value(
+        "notification-duration",
+        "OUTPOST_NOTIFICATION_DURATION",
+        "standard",
+        false,
+    );
+    let layout = value("layout", "OUTPOST_LAYOUT", "floating", true);
+    let focus = value("focus", "OUTPOST_FOCUS", "pointer", true);
+    let placement = value("placement", "OUTPOST_PLACEMENT", "efficient", true);
 
     // The viewport fills in the range and page size. GTK 4.20 and later refuse to create
     // an adjustment whose page is larger than its range.
@@ -4183,6 +4239,20 @@ fn setting_choice_row<const N: usize>(
     detail: &str,
     choices: [(&str, String, bool); N],
 ) -> GtkBox {
+    if choices
+        .iter()
+        .any(|(_, command, _)| managed_command(command))
+    {
+        return managed_row(
+            title,
+            detail,
+            choices
+                .iter()
+                .find(|(_, _, active)| *active)
+                .map(|c| c.0)
+                .unwrap_or(""),
+        );
+    }
     let row = GtkBox::new(Orientation::Horizontal, 12);
     row.add_css_class("outpost-setting-row");
     let labels = GtkBox::new(Orientation::Vertical, 2);
@@ -4261,6 +4331,20 @@ fn setting_dropdown_row_with(
     tried: impl Fn() + Clone + 'static,
 ) -> GtkBox {
     assert!(!choices.is_empty(), "setting dropdown requires a choice");
+    if choices
+        .iter()
+        .any(|(_, command, _)| managed_command(command))
+    {
+        return managed_row(
+            title,
+            detail,
+            choices
+                .iter()
+                .find(|(_, _, active)| *active)
+                .map(|c| c.0)
+                .unwrap_or(""),
+        );
+    }
     let row = GtkBox::new(Orientation::Vertical, 4);
     row.add_css_class("outpost-setting-row");
     let heading = GtkBox::new(Orientation::Horizontal, 12);
@@ -4454,6 +4538,9 @@ fn compact_background_row(
     navigator: &SettingsNavigator,
     page: &'static str,
 ) -> GtkBox {
+    if managed_command(&format!("v1 {target} default")) {
+        return managed_row(title_text, detail_text, &selected.borrow());
+    }
     let row = GtkBox::new(Orientation::Horizontal, 12);
     row.add_css_class("outpost-setting-row");
     let labels = GtkBox::new(Orientation::Vertical, 2);
@@ -4832,6 +4919,13 @@ fn background_catalog_row(
 }
 
 fn natural_scrolling_toggle_row(enabled: bool) -> GtkBox {
+    if managed_command("v1 natural-scroll enabled") {
+        return managed_row(
+            "Natural scrolling",
+            "Move content in the same direction as your fingers.",
+            if enabled { "Enabled" } else { "Disabled" },
+        );
+    }
     let row = GtkBox::new(Orientation::Horizontal, 12);
     row.add_css_class("outpost-setting-row");
     let labels = GtkBox::new(Orientation::Vertical, 2);
@@ -4889,6 +4983,9 @@ fn accessibility_toggle_row(
     enabled: bool,
     command: fn(bool) -> PreferenceCommand,
 ) -> GtkBox {
+    if managed_command(&command(enabled).encode()) {
+        return managed_row(title, detail, if enabled { "Enabled" } else { "Disabled" });
+    }
     let row = GtkBox::new(Orientation::Horizontal, 12);
     row.add_css_class("outpost-setting-row");
     let labels = GtkBox::new(Orientation::Vertical, 2);
@@ -5561,7 +5658,7 @@ fn battery_panel() -> (GtkBox, ShowBattery) {
 
 fn date_panel() -> GtkBox {
     let panel = ui::small_panel("Date and time", &long_date_label());
-    let format = fs::read_to_string(preferences_path())
+    let format = read_preferences()
         .ok()
         .and_then(|contents| clock_format_from_preferences(&contents))
         .or_else(|| {
@@ -5639,7 +5736,7 @@ fn date_labels() -> (String, String, String) {
     let date = now
         .format("%b %-d")
         .map_or_else(|_| "Date".to_owned(), |value| value.to_string());
-    let format = fs::read_to_string(preferences_path())
+    let format = read_preferences()
         .ok()
         .and_then(|contents| clock_format_from_preferences(&contents))
         .or_else(|| {
@@ -6204,7 +6301,7 @@ mod tests {
     fn workspace_background_catalog_is_a_nested_page_with_import() {
         let complete_source = include_str!("main.rs");
         let source = complete_source
-            .split_once("#[cfg(test)]")
+            .split_once("#[cfg(test)]\nmod tests {")
             .expect("test module follows the production implementation")
             .0;
         let summary = source
@@ -6326,7 +6423,7 @@ mod tests {
     #[test]
     fn workspace_rail_ends_with_status_tray_then_clock_and_has_no_power_control() {
         let source = include_str!("main.rs")
-            .split("#[cfg(test)]")
+            .split("#[cfg(test)]\nmod tests {")
             .next()
             .expect("production source");
         let tray = source
@@ -6467,3 +6564,53 @@ mod tests {
 
 #[cfg(test)]
 mod panel_tests;
+
+#[cfg(test)]
+mod configuration_tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires private GTK display and disposable administrator policy fixture"]
+    fn enforced_values_have_managed_native_controls() {
+        gtk::init().unwrap();
+        assert_eq!(env::var("OUTPOST_CONFIG_TEST").as_deref(), Ok("1"));
+        assert!(
+            read_preferences()
+                .unwrap()
+                .contains("high-contrast=enabled")
+        );
+        let row = accessibility_toggle_row(
+            "High contrast",
+            "Test",
+            true,
+            PreferenceCommand::HighContrast,
+        );
+        let mut child = row.first_child();
+        let mut managed = false;
+        while let Some(widget) = child {
+            assert!(!widget.is::<Switch>());
+            if let Some(label) = widget.downcast_ref::<Label>() {
+                managed |= label.text() == "Managed by your administrator";
+            }
+            child = widget.next_sibling();
+        }
+        assert!(managed);
+        let row = setting_choice_row(
+            "Scrolling",
+            "Test",
+            [
+                ("Slow", "v1 scroll-speed slow".into(), true),
+                ("Fast", "v1 scroll-speed fast".into(), false),
+            ],
+        );
+        let mut child = row.first_child();
+        let mut managed = false;
+        while let Some(widget) = child {
+            if let Some(label) = widget.downcast_ref::<Label>() {
+                managed |= label.text() == "Managed by your administrator";
+            }
+            child = widget.next_sibling();
+        }
+        assert!(managed);
+        assert!(!managed_command("v1 notification-location top-left"));
+    }
+}

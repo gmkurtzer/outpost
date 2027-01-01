@@ -20,6 +20,7 @@ pub enum Kind {
     List,
     Timeout,
     Delay,
+    Displays,
 }
 #[derive(Clone, Debug)]
 pub struct Setting {
@@ -48,6 +49,13 @@ pub fn registry() -> Vec<Setting> {
 fn build_registry() -> Vec<Setting> {
     use Kind::*;
     let mut r = vec![
+        setting(
+            "overview.settings.displays",
+            "display-layout",
+            Displays,
+            "[]",
+            false,
+        ),
         setting(
             "overview.settings.theme",
             "appearance",
@@ -373,6 +381,11 @@ impl Setting {
         };
         use Kind::*;
         let v = match self.kind {
+            Displays => format!("value={s}")
+                .parse::<toml::Table>()
+                .map_err(|e| invalid(e.to_string()))?
+                .remove("value")
+                .ok_or_else(|| invalid("expected display array"))?,
             Bool => Value::Boolean(match s {
                 "true" | "enabled" => true,
                 "false" | "disabled" => false,
@@ -396,6 +409,7 @@ impl Setting {
     pub fn validate(&self, v: &Value) -> io::Result<()> {
         use Kind::*;
         let valid=match (self.kind,v) {
+   (Displays,_)=>display_screens(v).is_ok(),
    (Bool,Value::Boolean(_))=>true,
    (Integer(a,b),Value::Integer(n))=>*n>=a&&*n<=b,
    (Choice(values),Value::String(s))=>values.contains(&s.as_str()),
@@ -453,9 +467,10 @@ impl Setting {
                         .ok_or_else(|| invalid("invalid shortcut"))?,
                 )
             };
-            crate::shortcuts::Shortcuts::default()
-                .set(action, binding)
-                .map_err(invalid)?;
+            let _ = action;
+            if let Some(binding) = binding {
+                binding.validate().map_err(invalid)?;
+            }
         }
         Ok(())
     }
@@ -504,6 +519,19 @@ impl Document {
                 if s.contains(['\r', '\n']) || s.len() > 16384 {
                     return Err(invalid("invalid state line"));
                 }
+                if let Some(count) = s.strip_prefix("workspace-count=")
+                    && !count.parse::<usize>().is_ok_and(|n| (1..=64).contains(&n))
+                {
+                    return Err(invalid("invalid Workspace count"));
+                }
+                if let Some(id) = s
+                    .strip_prefix("workspace.")
+                    .and_then(|s| s.split_once('.'))
+                    .map(|(id, _)| id)
+                    && !id.parse::<usize>().is_ok_and(|n| (1..=64).contains(&n))
+                {
+                    return Err(invalid("invalid Workspace state identifier"));
+                }
                 doc.state.push(s.into());
             }
         }
@@ -515,12 +543,9 @@ impl Document {
                     format!("{prefix}.{key}")
                 };
                 if let Value::Table(t) = value {
-                    if t.is_empty()
-                        && !registry()
-                            .iter()
-                            .any(|s| s.key.starts_with(&format!("{path}.")))
-                        && !path.starts_with("workspaces.")
-                        && path != "workspaces"
+                    if !all_specs()
+                        .iter()
+                        .any(|s| s.key.starts_with(&format!("{path}.")))
                     {
                         return Err(invalid(format!("unknown configuration table: {path}")));
                     }
@@ -535,9 +560,50 @@ impl Document {
             Ok(())
         }
         walk("", &table, &mut doc)?;
+        if !system
+            && doc
+                .values
+                .keys()
+                .any(|key| describe(key).is_some_and(|s| s.policy))
+        {
+            return Err(invalid(
+                "authority policy belongs in /etc/outpost/config.toml",
+            ));
+        }
+
+        doc.validate_combination()?;
+        Ok(doc)
+    }
+
+    /// Validate cross-setting constraints after applying system overrides too.
+    pub fn validate_combination(&self) -> io::Result<()> {
+        let doc = self;
+        if doc
+            .values
+            .keys()
+            .any(|k| k.starts_with("overview.settings.shortcuts."))
+        {
+            use crate::shortcuts::{Action, Binding, Shortcuts};
+            let mut shortcuts = Shortcuts::default();
+            for action in Action::ALL {
+                shortcuts.set(action, None).map_err(invalid)?;
+            }
+            for action in Action::ALL {
+                let key = format!(
+                    "overview.settings.shortcuts.{}",
+                    action.id().replace('-', "_")
+                );
+                let binding = match doc.values.get(&key).and_then(Value::as_str) {
+                    Some("none") => None,
+                    Some(s) => Binding::parse(s),
+                    None => action.default_binding(),
+                };
+                shortcuts.set(action, binding).map_err(invalid)?;
+            }
+        }
         // Validate policy enums using the policy's own parser.
         doc.apply_policy(crate::MachinePolicy::default())?;
-        Ok(doc)
+        Ok(())
     }
     pub fn encode(&self) -> io::Result<String> {
         fn put(t: &mut toml::Table, path: &str, v: Value) {
@@ -582,6 +648,14 @@ impl Document {
         doc
     }
     pub fn legacy(&self) -> String {
+        let count = self
+            .state
+            .iter()
+            .find_map(|s| {
+                s.strip_prefix("workspace-count=")
+                    .and_then(|s| s.parse::<usize>().ok())
+            })
+            .unwrap_or(1);
         let mut lines = self.state.clone();
         // Known values always replace obsolete legacy copies, including malformed values.
         lines.retain(|l| {
@@ -592,7 +666,15 @@ impl Document {
                 .any(|s| l.starts_with(&format!("{}=", s.legacy)))
         });
         for (k, v) in &self.values {
-            if let Some(s) = describe(k).filter(|s| !s.policy) {
+            if k.strip_prefix("workspaces.")
+                .and_then(|s| s.split_once('.'))
+                .and_then(|(id, _)| id.parse::<usize>().ok())
+                .is_some_and(|id| id > count)
+            {
+                continue;
+            }
+            if let Some(s) = describe(k).filter(|s| !s.policy && !matches!(s.kind, Kind::Displays))
+            {
                 lines.push(format!("{}={}", s.legacy, legacy_value(v)));
             }
         }
@@ -639,7 +721,7 @@ pub fn user_path() -> PathBuf {
 pub fn read(path: &Path, system: bool) -> io::Result<Document> {
     let mut opts = OpenOptions::new();
     opts.read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32);
     let file = match opts.open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Document::default()),
@@ -689,7 +771,7 @@ pub fn edit(
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
         .open(path.with_extension("lock"))?;
     let m = lock.metadata()?;
     if !m.is_file() || m.nlink() != 1 || m.uid() != rustix::process::geteuid().as_raw() {
@@ -745,7 +827,9 @@ pub fn migrate_user(path: &Path) -> io::Result<()> {
 }
 pub fn effective_legacy(path: &Path) -> io::Result<String> {
     migrate_user(path)?;
-    Ok(read(path, false)?.effective(&system()?).legacy())
+    let effective = read(path, false)?.effective(&system()?);
+    effective.validate_combination()?;
+    Ok(effective.legacy())
 }
 /// Persist only changed fields, preserving independent CLI writes and saved values under locks.
 pub fn save_legacy(path: &Path, previous: &str, current: &str) -> io::Result<()> {
@@ -753,29 +837,38 @@ pub fn save_legacy(path: &Path, previous: &str, current: &str) -> io::Result<()>
     let after = Document::from_legacy(current);
     let system = system()?;
     edit(path, false, |d| {
-        for key in before.values.keys().chain(after.values.keys()) {
-            if before.values.get(key) != after.values.get(key) && !system.values.contains_key(key) {
-                match after.values.get(key) {
-                    Some(v) => {
-                        d.values.insert(key.clone(), v.clone());
-                    }
-                    None => {
-                        d.values.remove(key);
-                    }
-                }
-            }
-        }
-        if before.state != after.state {
-            d.state = after.state.clone();
-        }
+        merge_changes(d, &before, &after, &system);
         Ok(())
     })
 }
+fn merge_changes(d: &mut Document, before: &Document, after: &Document, system: &Document) {
+    for key in before.values.keys().chain(after.values.keys()) {
+        if before.values.get(key) != after.values.get(key) && !system.values.contains_key(key) {
+            match after.values.get(key) {
+                Some(v) => {
+                    d.values.insert(key.clone(), v.clone());
+                }
+                None => {
+                    d.values.remove(key);
+                }
+            }
+        }
+    }
+    if before.state != after.state {
+        let migrated = d.state.iter().any(|s| s == "display-layout-migrated=yes");
+        d.state = after.state.clone();
+        if migrated {
+            d.state.push("display-layout-migrated=yes".into());
+        }
+    }
+}
+
 pub fn command_key(words: &[&str], workspace: Option<usize>) -> Option<String> {
     let ["v1", command, rest @ ..] = words else {
         return None;
     };
     let legacy = match *command {
+        "monitors" if matches!(rest.first(), Some(&"test" | &"keep")) => "display-layout".into(),
         "idle-setting" => rest.first()?.to_string(),
         "shortcut" => format!("shortcut.{}", rest.first()?),
         "application-scale" => "application-scale-percent".into(),
@@ -795,103 +888,6 @@ pub fn command_key(words: &[&str], workspace: Option<usize>) -> Option<String> {
         .map(|s| s.key.clone())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn document(text: &str) -> Document {
-        Document::parse(&format!("schema_version=1\n{text}"), false).unwrap()
-    }
-    #[test]
-    fn nested_leaves_override_without_locking_siblings() {
-        let u = document("[overview.settings]\ntheme='light'\nscroll_speed='fast'\n");
-        let s = document("[overview.settings]\ntheme='dark'\n");
-        let e = u.effective(&s);
-        assert_eq!(e.values["overview.settings.theme"].as_str(), Some("dark"));
-        assert_eq!(
-            e.values["overview.settings.scroll_speed"].as_str(),
-            Some("fast")
-        );
-        assert_eq!(u.effective(&Document::default()), u);
-        assert_eq!(Document::parse(&e.encode().unwrap(), false).unwrap(), e);
-    }
-    #[test]
-    fn malformed_configuration_never_silently_defaults() {
-        for text in [
-            "schema_version=2",
-            "schema_version=1\n[overview.settings]\ntheme='unknown'",
-            "schema_version=1\n[overview.settings]\nhigh_contrast='false'",
-            "schema_version=1\n[overview]\nunknown=true",
-            "schema_version=1\n[overview.new_workspace]\nallowed_profiles=['bad']",
-            "schema_version=1\n[overview.settings]\ntheme='dark'\ntheme='light'",
-        ] {
-            assert!(Document::parse(text, true).is_err(), "{text}");
-        }
-    }
-    #[test]
-    fn administrator_root_denial_reaches_workspace_sealing() {
-        let s = document("[overview.new_workspace]\nallow_root=false");
-        let p = s.apply_policy(crate::MachinePolicy::default()).unwrap();
-        assert!(!p.root_access_allowed());
-        let workspace = crate::WorkspacePolicy::new(crate::WorkspaceId::new(1).unwrap())
-            .with_root_access(crate::RootAccess::Allowed);
-        assert_eq!(
-            p.restrict(workspace).unwrap().seal().unwrap().root_access(),
-            crate::RootAccess::Blocked
-        );
-    }
-    #[test]
-    fn legacy_roundtrip_preserves_runtime_state() {
-        let input = "version=1\nappearance=light\nworkspace-count=2\nworkspace.2.rail-edge=left\nworkspace.2.share=x\nworkspace.2.share=y\n";
-        let d = Document::from_legacy(input);
-        let copy = Document::parse(&d.encode().unwrap(), false).unwrap();
-        assert_eq!(copy, d);
-        assert!(
-            copy.legacy()
-                .contains("workspace.2.share=x\nworkspace.2.share=y")
-        );
-        assert!(Document::parse(&d.encode().unwrap(), true).is_err());
-    }
-    #[test]
-    fn all_default_values_validate() {
-        for s in registry() {
-            let value = match s.default.as_str() {
-                "yes" => "true",
-                "no" => "false",
-                s => s,
-            };
-            s.parse_value(value)
-                .unwrap_or_else(|e| panic!("{}: {e}", s.key));
-        }
-    }
-    #[test]
-    fn writers_preserve_independent_changes() {
-        let dir = env::temp_dir().join(format!("outpost-config-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let path = dir.join("config.toml");
-        let mut threads = vec![];
-        for n in 1..=12 {
-            let p = path.clone();
-            threads.push(std::thread::spawn(move || {
-                edit(&p, false, |d| {
-                    d.values.insert(
-                        format!("workspaces.{n}.theme"),
-                        Value::String("light".into()),
-                    );
-                    Ok(())
-                })
-                .unwrap()
-            }));
-        }
-        for t in threads {
-            t.join().unwrap();
-        }
-        assert_eq!(read(&path, false).unwrap().values.len(), 12);
-        std::os::unix::fs::symlink(&path, dir.join("linked.toml")).unwrap();
-        assert!(read(&dir.join("linked.toml"), false).is_err());
-        fs::remove_dir_all(dir).unwrap();
-    }
-}
-
 /// A writer's last observed values, excluded from model equality.
 #[derive(Clone, Debug, Default)]
 pub struct Baseline(pub std::cell::RefCell<String>);
@@ -905,7 +901,7 @@ impl Eq for Baseline {}
 fn bounded_text(path: &Path) -> io::Result<String> {
     let f = OpenOptions::new()
         .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
         .open(path)?;
     if !f.metadata()?.is_file() || f.metadata()?.len() > MAX_BYTES {
         return Err(invalid(
@@ -981,3 +977,239 @@ fn all_specs() -> &'static Vec<Setting> {
         specs
     })
 }
+
+pub fn display_value(screens: &[crate::monitors::Screen]) -> Value {
+    Value::Array(
+        screens
+            .iter()
+            .map(|s| {
+                let mut t = toml::Table::new();
+                t.insert("name".into(), Value::String(s.name.clone()));
+                for (key, n) in [
+                    ("width", s.mode.0 as i64),
+                    ("height", s.mode.1 as i64),
+                    ("refresh", s.mode.2 as i64),
+                    ("rotation", s.rotation as i64),
+                    ("scale", s.zoom as i64),
+                    ("x", s.x as i64),
+                    ("y", s.y as i64),
+                ] {
+                    t.insert(key.into(), Value::Integer(n));
+                }
+                Value::Table(t)
+            })
+            .collect(),
+    )
+}
+pub fn display_screens(value: &Value) -> io::Result<Vec<crate::monitors::Screen>> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| invalid("expected display array"))?;
+    let mut screens = Vec::new();
+    for item in items {
+        let t = item.as_table().filter(|t| t.len() == 8).ok_or_else(|| {
+            invalid("display requires name, width, height, refresh, rotation, scale, x, y")
+        })?;
+        let mut fields = vec![
+            t.get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("display name missing"))?
+                .to_owned(),
+        ];
+        for key in ["width", "height", "refresh", "rotation", "scale", "x", "y"] {
+            fields.push(
+                t.get(key)
+                    .and_then(Value::as_integer)
+                    .ok_or_else(|| invalid(format!("invalid display {key}")))?
+                    .to_string(),
+            );
+        }
+        screens.push(
+            crate::monitors::Screen::parse(&fields.join(","))
+                .ok_or_else(|| invalid("invalid display configuration"))?,
+        );
+    }
+    if !screens.is_empty() {
+        crate::monitors::normalize(&mut screens).map_err(invalid)?;
+    }
+    Ok(screens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn document(text: &str) -> Document {
+        Document::parse(&format!("schema_version=1\n{text}"), false).unwrap()
+    }
+    #[test]
+    fn nested_leaves_override_without_locking_siblings() {
+        let u = document("[overview.settings]\ntheme='light'\nscroll_speed='fast'\n");
+        let s = document("[overview.settings]\ntheme='dark'\n");
+        let e = u.effective(&s);
+        assert_eq!(e.values["overview.settings.theme"].as_str(), Some("dark"));
+        assert_eq!(
+            e.values["overview.settings.scroll_speed"].as_str(),
+            Some("fast")
+        );
+        assert_eq!(u.effective(&Document::default()), u);
+        assert_eq!(Document::parse(&e.encode().unwrap(), false).unwrap(), e);
+    }
+    #[test]
+    fn merged_shortcuts_reject_conflicting_personal_and_system_bindings() {
+        let user = document("[overview.settings.shortcuts]\nmute='6d:8'\n");
+        let system = document("[overview.settings.shortcuts]\nsettings='6d:8'\n");
+        assert!(user.effective(&system).validate_combination().is_err());
+        assert!(user.validate_combination().is_ok());
+    }
+
+    #[test]
+    fn malformed_configuration_never_silently_defaults() {
+        for text in [
+            "schema_version=2",
+            "schema_version=1\n[overview.settings]\ntheme='unknown'",
+            "schema_version=1\n[overview.settings]\nhigh_contrast='false'",
+            "schema_version=1\n[overview]\nunknown=true",
+            "schema_version=1\n[overview.new_workspace]\nallowed_profiles=['bad']",
+            "schema_version=1\n[overview.settings]\ntheme='dark'\ntheme='light'",
+        ] {
+            assert!(Document::parse(text, true).is_err(), "{text}");
+        }
+    }
+    #[test]
+    fn administrator_root_denial_reaches_workspace_sealing() {
+        let s = Document::parse(
+            "schema_version=1\n[overview.new_workspace]\nallow_root=false",
+            true,
+        )
+        .unwrap();
+        let p = s.apply_policy(crate::MachinePolicy::default()).unwrap();
+        assert!(!p.root_access_allowed());
+        let workspace = crate::WorkspacePolicy::new(crate::WorkspaceId::new(1).unwrap())
+            .with_root_access(crate::RootAccess::Allowed);
+        assert_eq!(
+            p.restrict(workspace).unwrap().seal().unwrap().root_access(),
+            crate::RootAccess::Blocked
+        );
+    }
+    #[test]
+    fn legacy_roundtrip_preserves_runtime_state() {
+        let input = "version=1\nappearance=light\nworkspace-count=2\nworkspace.2.rail-edge=left\nworkspace.2.share=x\nworkspace.2.share=y\n";
+        let d = Document::from_legacy(input);
+        let copy = Document::parse(&d.encode().unwrap(), false).unwrap();
+        assert_eq!(copy, d);
+        assert!(
+            copy.legacy()
+                .contains("workspace.2.share=x\nworkspace.2.share=y")
+        );
+        assert!(Document::parse(&d.encode().unwrap(), true).is_err());
+    }
+    #[test]
+    fn all_default_values_validate() {
+        for s in registry() {
+            let value = match s.default.as_str() {
+                "yes" => "true",
+                "no" => "false",
+                s => s,
+            };
+            s.parse_value(value)
+                .unwrap_or_else(|e| panic!("{}: {e}", s.key));
+        }
+    }
+    #[test]
+    fn compound_commands_and_read_only_queries_are_distinct() {
+        let keys = command_keys(&["v1", "screensaver", "orbit-garden"], None);
+        assert!(keys.contains(&"overview.settings.screensaver_pool".into()));
+        assert!(command_keys(&["v1", "favorite-applications"], None).is_empty());
+        assert_eq!(
+            command_key(&["v1", "monitors", "test"], None).as_deref(),
+            Some("overview.settings.displays")
+        );
+        assert_eq!(
+            command_key(&["v1", "rail-size", "68"], Some(2)).as_deref(),
+            Some("workspaces.3.rail_size")
+        );
+    }
+    #[test]
+    fn display_configuration_is_typed_and_bounded() {
+        let screen = crate::monitors::Screen::parse("DP-1,1920,1080,60,0,100,0,0").unwrap();
+        let value = display_value(std::slice::from_ref(&screen));
+        assert_eq!(display_screens(&value).unwrap(), vec![screen]);
+        assert!(display_screens(&Value::Array(vec![Value::String("bad".into())])).is_err());
+        let mut d = Document::default();
+        d.values.insert("overview.settings.displays".into(), value);
+        assert_eq!(Document::parse(&d.encode().unwrap(), false).unwrap(), d);
+    }
+    #[test]
+    fn authority_and_unknown_tables_cannot_hide_in_personal_configuration() {
+        assert!(
+            Document::parse(
+                "schema_version=1\n[overview.new_workspace]\nallow_root=true",
+                false
+            )
+            .is_err()
+        );
+        for table in ["typo", "workspaces.0", "workspaces.1.typo"] {
+            assert!(Document::parse(&format!("schema_version=1\n[{table}]"), true).is_err());
+        }
+    }
+    #[test]
+    fn desktop_delta_preserves_cli_changes_and_values_under_system_locks() {
+        let before = Document::from_legacy(
+            "scroll-speed=standard\nhigh-contrast=disabled\nnotification-duration=standard\n",
+        );
+        let after = Document::from_legacy(
+            "scroll-speed=slow\nhigh-contrast=enabled\nnotification-duration=standard\n",
+        );
+        let system = document("[overview.settings]\nscroll_speed='slow'");
+        let mut disk = document(
+            "[overview.settings]\nscroll_speed='fast'\nhigh_contrast=false\nnotification_duration='long'",
+        );
+        merge_changes(&mut disk, &before, &after, &system);
+        assert_eq!(
+            disk.values["overview.settings.scroll_speed"].as_str(),
+            Some("fast")
+        );
+        assert_eq!(
+            disk.values["overview.settings.notification_duration"].as_str(),
+            Some("long")
+        );
+        assert_eq!(
+            disk.values["overview.settings.high_contrast"].as_bool(),
+            Some(true)
+        );
+    }
+    #[test]
+    fn configuring_an_unused_workspace_slot_does_not_create_it() {
+        let d = document("[workspaces.8]\nrail_edge='left'");
+        assert!(!d.legacy().contains("workspace.8"));
+        assert!(d.values.contains_key("workspaces.8.rail_edge"));
+    }
+    #[test]
+    fn writers_preserve_independent_changes() {
+        let dir = env::temp_dir().join(format!("outpost-config-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("config.toml");
+        let mut threads = vec![];
+        for n in 1..=12 {
+            let p = path.clone();
+            threads.push(std::thread::spawn(move || {
+                edit(&p, false, |d| {
+                    d.values.insert(
+                        format!("workspaces.{n}.theme"),
+                        Value::String("light".into()),
+                    );
+                    Ok(())
+                })
+                .unwrap()
+            }));
+        }
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(read(&path, false).unwrap().values.len(), 12);
+        std::os::unix::fs::symlink(&path, dir.join("linked.toml")).unwrap();
+        assert!(read(&dir.join("linked.toml"), false).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+

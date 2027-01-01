@@ -4,7 +4,7 @@ use outpost_tokens::{RAIL_MAX_WIDTH, RAIL_MIN_WIDTH};
 use std::cell::RefCell;
 
 pub(super) fn configuration(workspace: usize) -> (String, i32) {
-    let text = fs::read_to_string(preferences_path()).unwrap_or_default();
+    let text = read_preferences().unwrap_or_default();
     let edge = scoped_preference(&text, workspace, "rail-edge")
         .filter(|s| matches!(s.as_str(), "left" | "right" | "top" | "bottom"))
         .unwrap_or_else(|| "bottom".into());
@@ -56,24 +56,21 @@ pub fn controls(workspace: usize) -> GtkBox {
         ],
     );
     style.set_visible(matches!(edge.as_str(), "top" | "bottom"));
-    let weak = style.downgrade();
-    if let Some(parent) = preferences_path().parent()
-        && let Ok(monitor) = gio::File::for_path(parent)
-            .monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)
-    {
-        monitor.connect_changed(move |_, file, _, _| {
-            if file.path().as_deref() == Some(preferences_path().as_path())
-                && let Some(style) = weak.upgrade()
-            {
-                style.set_visible(matches!(
-                    configuration(workspace).0.as_str(),
-                    "top" | "bottom"
-                ));
-            }
-        });
-        style.connect_destroy(move |_| {
-            monitor.cancel();
-        });
+    for path in [preferences_path(), std::path::PathBuf::from(outpost_platform::config::SYSTEM)] {
+        if let Some(parent) = path.parent()
+            && let Ok(monitor) = gio::File::for_path(parent)
+                .monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)
+        {
+            let weak = style.downgrade();
+            monitor.connect_changed(move |_, file, _, _| {
+                if file.path().as_deref() == Some(path.as_path())
+                    && let Some(style) = weak.upgrade()
+                {
+                    style.set_visible(matches!(configuration(workspace).0.as_str(), "top" | "bottom"));
+                }
+            });
+            style.connect_destroy(move |_| { monitor.cancel(); });
+        }
     }
     content.append(&style);
     content
@@ -228,17 +225,20 @@ pub fn watch(workspace: usize, window: &ApplicationWindow, layout: Layout) {
         window.queue_resize();
     });
     apply();
-    if let Some(parent) = preferences_path().parent()
-        && let Ok(monitor) = gio::File::for_path(parent)
-            .monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)
-    {
-        let retained = monitor.clone();
-        monitor.connect_changed(move |_, file, _, _| {
-            let _ = &retained;
-            if file.path().as_deref() == Some(preferences_path().as_path()) {
-                apply();
-            }
-        });
+    for path in [preferences_path(), std::path::PathBuf::from(outpost_platform::config::SYSTEM)] {
+        if let Some(parent) = path.parent()
+            && let Ok(monitor) = gio::File::for_path(parent)
+                .monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)
+        {
+            let retained = monitor.clone();
+            let apply = Rc::clone(&apply);
+            monitor.connect_changed(move |_, file, _, _| {
+                let _ = &retained;
+                if file.path().as_deref() == Some(path.as_path()) {
+                    apply();
+                }
+            });
+        }
     }
 }
 
@@ -250,7 +250,7 @@ fn icon_size(rail_size: i32, minimum: i32) -> i32 {
 
 fn labeled_buttons(workspace: usize) -> bool {
     scoped_preference(
-        &fs::read_to_string(preferences_path()).unwrap_or_default(),
+        &read_preferences().unwrap_or_default(),
         workspace,
         "rail-items",
     )

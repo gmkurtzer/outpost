@@ -25,7 +25,7 @@ pub fn configure_session(
             "session config directory must be absolute",
         ));
     }
-    let path = config.join("outpost/preferences.conf");
+    let path = config.join("outpost/config.toml");
     let path = path
         .to_str()
         .ok_or_else(|| io::Error::other("invalid preferences path"))?;
@@ -119,6 +119,17 @@ pub fn prepare() -> io::Result<()> {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e),
+    };
+    let text = if preferences.extension().is_some_and(|e| e == "toml") {
+        let user = if text.is_empty() {
+            outpost_platform::config::Document::default()
+        } else {
+            outpost_platform::config::Document::parse(&text, false)?
+        };
+        user.effective(&outpost_platform::config::system()?)
+            .legacy()
+    } else {
+        text
     };
     // Do not turn an invalid explicit value into a silent default.
     let mut mode = Settings::default().sleep_mode;

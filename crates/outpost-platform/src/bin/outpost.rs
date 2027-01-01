@@ -40,7 +40,7 @@ fn run() -> io::Result<()> {
             "root writes require explicit --system; run without sudo for personal settings",
         ));
     }
-    if !global {
+    if !global && !root {
         config::migrate_user(&path)?;
     }
     let system = config::system()?;
@@ -85,19 +85,36 @@ fn run() -> io::Result<()> {
         ["get", key] => print(key)?,
         ["validate"] => {
             config::read(&path, global)?;
+            user.effective(&system).validate_combination()?;
             println!("Valid: {}", path.display());
         }
         ["set", key, value] => {
             let spec = config::describe(key).ok_or_else(|| io::Error::other("unknown key"))?;
+            if spec.policy && !global {
+                return Err(io::Error::other(
+                    "Workspace authority policy requires root and --system; personal Workspace choices remain in Workspace Settings",
+                ));
+            }
             let value = spec.parse_value(value)?;
             if !global && system.values.contains_key(*key) {
                 return Err(io::Error::other("Managed by your administrator"));
             }
             config::edit(&path, global, |d| {
                 d.values.insert(key.to_string(), value);
+                if !global {
+                    d.effective(&system).validate_combination()?;
+                }
                 Ok(())
             })?;
-            println!("Saved {key}; desktop applies settings at its next configuration refresh.");
+            if *key == "overview.settings.displays" {
+                println!(
+                    "Saved {key}; display layout applies at next login. Use Display Settings for a guarded live trial."
+                );
+            } else {
+                println!(
+                    "Saved {key}; desktop applies settings at its next configuration refresh."
+                );
+            }
         }
         ["unset", key] => {
             config::describe(key).ok_or_else(|| io::Error::other("unknown key"))?;
@@ -106,14 +123,21 @@ fn run() -> io::Result<()> {
             }
             config::edit(&path, global, |d| {
                 d.values.remove(*key);
+                if *key == "overview.settings.displays"
+                    && !global
+                    && !d.state.iter().any(|s| s == "display-layout-migrated=yes")
+                {
+                    d.state.push("display-layout-migrated=yes".into());
+                }
                 Ok(())
             })?;
         }
         ["migrate"] => {
             if global {
-                let legacy = std::fs::read_to_string("/etc/outpost/policy.conf")?;
-                let p =
-                    outpost_platform::MachinePolicy::parse(&legacy).map_err(io::Error::other)?;
+                let p = outpost_platform::load_machine_policy(
+                    Path::new("/etc/outpost/policy.conf"),
+                    0,
+                )?;
                 config::edit(&path, true, |d| {
                     for spec in config::registry().into_iter().filter(|s| s.policy) {
                         if let Some(v) = p

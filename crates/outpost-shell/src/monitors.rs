@@ -394,7 +394,12 @@ impl Editor {
             .map(|d| d.screen.encode())
             .ne(self.original.iter().map(|d| d.screen.encode()));
         let result = normalize(&mut screens);
-        self.apply.set_sensitive(changed && result.is_ok());
+        self.apply
+            .set_sensitive(changed && result.is_ok() && !managed_command("v1 monitors test"));
+        if managed_command("v1 monitors test") {
+            self.apply
+                .set_tooltip_text(Some("Managed by your administrator"));
+        }
         self.reset.set_sensitive(changed);
         self.status.set_text(
             result
