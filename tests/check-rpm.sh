@@ -21,7 +21,7 @@ grep -Fxq 'License:        Apache-2.0 AND MIT AND ISC AND Zlib AND Unicode-3.0 A
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0 HUP INT TERM
 mkdir -p "$work/target/release"
-for binary in outpost-flatpak outpost-compositor outpost-shell outpost-greeter outpost-extensionctl \
+for binary in outpost outpost-flatpak outpost-compositor outpost-shell outpost-greeter outpost-extensionctl \
     outpost-workspace-supervisor outpost-workspace-launcher outpost-editor \
     outpost-minesweeper outpost-pinball outpost-solitaire outpost-login-manager \
     outpost-network-broker outpost-example-extension outpost-ptyxis-scope; do
@@ -29,6 +29,7 @@ for binary in outpost-flatpak outpost-compositor outpost-shell outpost-greeter o
 done
 DESTDIR="$work/root" CARGO_TARGET_DIR="$work/target" sh tools/rpm/install.sh
 test ! -e "$work/root/usr/local"
+test -x "$work/root/usr/bin/outpost"
 # Every absolute Outpost executable referenced by a staged unit/session exists.
 python3 - "$work/root" <<'PYTEST'
 import pathlib, re, sys
