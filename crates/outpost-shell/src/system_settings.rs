@@ -341,12 +341,11 @@ pub fn screen_lock_page() -> GtkBox {
         }),
     );
     let idle_row = if env::var("OUTPOST_SCREENSAVER_IDLE_LOCKED").as_deref() == Ok("yes") {
-        let row = information_row(
+        managed_row(
             "Start after",
-            &format!("{idle} seconds · Managed by your administrator"),
-        );
-        row.set_sensitive(false);
-        row
+            "Idle time before the screensaver starts.",
+            &format!("{idle} seconds"),
+        )
     } else {
         idle_row
     };
@@ -382,23 +381,16 @@ pub fn screen_lock_page() -> GtkBox {
         } else {
             format!("{delay} seconds")
         };
-        let row = information_row(
+        managed_row(
             "Require unlock",
-            &format!("{duration} · Managed by your administrator"),
-        );
-        row.set_sensitive(false);
-        row
+            "Time after the screensaver starts before a password is required.",
+            &duration,
+        )
     } else {
         delay_row
     };
     page.append(&delay_row);
     page.append(&idle_settings::display_sleep());
-    if !idle_row.is_sensitive() || !delay_row.is_sensitive() {
-        page.append(&information_row(
-            "Managed settings",
-            "Your administrator controls the disabled timing options.",
-        ));
-    }
     page
 }
 
@@ -840,6 +832,14 @@ mod tests {
     #[ignore = "requires a native GTK display; exports review images when requested"]
     fn native_settings_widget_review() {
         gtk::init().unwrap();
+        if let Ok(locks) = env::var("OUTPOST_TEST_PREFERENCE_LOCKS") {
+            let policy = MachinePolicy::default().canonical() + &locks;
+            fs::write(
+                outpost_tokens::runtime_path(MACHINE_POLICY_STATE_FILE),
+                policy,
+            )
+            .unwrap();
+        }
         let app = Application::builder()
             .application_id("org.resf.outpost.WidgetReview")
             .build();
@@ -930,8 +930,24 @@ mod tests {
             if name == "input" {
                 assert!(children.iter().any(|w| w.is::<gtk::Switch>()));
             }
+            let labels = |text: &str| {
+                let labels = children.iter().filter_map(|w| w.downcast_ref::<Label>());
+                labels.filter(|label| label.text() == text).count()
+            };
+            if name == "input" {
+                let locked = locked_preference("scroll-speed").is_some();
+                assert_eq!(labels("Managed by your administrator"), usize::from(locked));
+                // The choices are buttons, the locked value is the only one left.
+                for (speed, left) in [("Slow", false), ("Standard", false), ("Fast", true)] {
+                    assert_eq!(labels(speed), usize::from(!locked || left), "{speed}");
+                }
+            }
             if name == "accessibility" {
-                assert_eq!(children.iter().filter(|w| w.is::<gtk::Switch>()).count(), 2);
+                let locked = usize::from(locked_preference("high-contrast").is_some());
+                assert_eq!(labels("Managed by your administrator"), locked);
+                assert_eq!(labels("On"), locked);
+                let switches = children.iter().filter(|w| w.is::<gtk::Switch>()).count();
+                assert_eq!(switches, 2 - locked);
             }
             if name == "screen-lock" {
                 for (locked, value) in [
@@ -945,11 +961,11 @@ mod tests {
                     ),
                 ] {
                     if env::var(locked).as_deref() == Ok("yes") {
-                        let expected = format!("{} seconds · Managed", env::var(value).unwrap());
+                        let expected = format!("{} seconds", env::var(value).unwrap());
                         assert!(children.iter().any(|w| {
                             w.clone()
                                 .downcast::<Label>()
-                                .is_ok_and(|l| l.text().starts_with(&expected))
+                                .is_ok_and(|l| l.text() == expected)
                         }));
                     }
                 }

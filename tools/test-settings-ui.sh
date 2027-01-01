@@ -82,6 +82,7 @@ done
 # Non-preset administrator ceilings must show their effective value, not a default.
 export OUTPOST_SCREENSAVER_IDLE_LOCKED=yes OUTPOST_SCREENSAVER_IDLE_SECONDS=45
 export OUTPOST_SCREENSAVER_LOCK_DELAY_LOCKED=yes OUTPOST_SCREENSAVER_LOCK_DELAY_SECONDS=12
+export OUTPOST_TEST_PREFERENCE_LOCKS=$'preference-lock-scroll-speed=fast\npreference-lock-high-contrast=enabled\n'
 export GDK_SCALE=1
 if [ "$#" -ge 2 ]; then export OUTPOST_UI_REVIEW_DIR="$2/managed"; fi
 checked_test system_settings::tests::native_settings_widget_review --ignored --nocapture

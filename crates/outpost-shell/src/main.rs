@@ -24,6 +24,7 @@ use gtk::{
     ScrolledWindow, Separator, SignalListItemFactory, SingleSelection, SortListModel, Switch,
     ToggleButton, gdk, gio, glib, pango, prelude::*,
 };
+use outpost_platform::MachinePolicy;
 use outpost_tokens::{Appearance, RAIL_WIDTH};
 use system_status::{BatteryState, parse_audio_state, read_battery_state};
 
@@ -53,6 +54,7 @@ mod workflows;
 mod workspace_creation;
 
 const CONTROL_SOCKET_FILE: &str = "outpost-shell-v1.sock";
+const MACHINE_POLICY_STATE_FILE: &str = "outpost-machine-policy-v1";
 const WINDOW_STATE_PREFIX: &str = "outpost-windows-v2-";
 const APPLICATION_SCALE_STEPS: [u16; 3] = [85, 100, 115];
 const APPLICATION_SCALE_LABELS: [&str; 3] = ["Small", "Comfortable", "Large"];
@@ -511,7 +513,9 @@ fn build_ui(application: &Application, workspace: usize) {
     let initial_appearance = appearance_from_label(
         &env::var("OUTPOST_APPEARANCE").unwrap_or_else(|_| "dark".to_owned()),
     );
-    let initial_high_contrast = env::var("OUTPOST_HIGH_CONTRAST").unwrap_or_default() == "enabled";
+    let initial_high_contrast = locked_preference("high-contrast")
+        .unwrap_or_else(|| env::var("OUTPOST_HIGH_CONTRAST").unwrap_or_default())
+        == "enabled";
     let initial_reduced_motion =
         env::var("OUTPOST_REDUCED_MOTION").unwrap_or_default() == "enabled";
     let initial_theme = env::var("OUTPOST_THEME")
@@ -1040,6 +1044,14 @@ fn shell_customization(
     )
 }
 
+/// The administrator's lock, else GSettings, which a person can also write.
+fn shell_high_contrast() -> bool {
+    locked_preference("high-contrast").map_or_else(
+        || gtk::gio::Settings::new("org.gnome.desktop.a11y.interface").boolean("high-contrast"),
+        |state| state == "enabled",
+    )
+}
+
 fn watch_shell_appearance(
     workspace: usize,
     settings: &gtk::Settings,
@@ -1050,12 +1062,11 @@ fn watch_shell_appearance(
     let provider = provider.clone();
     let update: Rc<dyn Fn()> = Rc::new(move || {
         let (appearance, theme, accent) = shell_customization(workspace);
-        let accessibility = gtk::gio::Settings::new("org.gnome.desktop.a11y.interface");
         apply_shell_appearance(
             &settings,
             &provider,
             appearance,
-            accessibility.boolean("high-contrast"),
+            shell_high_contrast(),
             theme,
             accent,
             tint.get(),
@@ -1063,17 +1074,20 @@ fn watch_shell_appearance(
         let desktop = gtk::gio::Settings::new("org.gnome.desktop.interface");
         settings.set_gtk_enable_animations(desktop.boolean("enable-animations"));
     });
-    let file = gtk::gio::File::for_path(preferences_path());
-    if let Ok(monitor) = file.monitor_file(
-        gtk::gio::FileMonitorFlags::NONE,
-        None::<&gtk::gio::Cancellable>,
-    ) {
-        let keep = monitor.clone();
-        let update = Rc::clone(&update);
-        monitor.connect_changed(move |_, _, _, _| {
-            let _ = &keep;
-            update();
-        });
+    let policy = outpost_tokens::runtime_path(MACHINE_POLICY_STATE_FILE);
+    for path in [preferences_path(), policy] {
+        let file = gtk::gio::File::for_path(path);
+        if let Ok(monitor) = file.monitor_file(
+            gtk::gio::FileMonitorFlags::NONE,
+            None::<&gtk::gio::Cancellable>,
+        ) {
+            let keep = monitor.clone();
+            let update = Rc::clone(&update);
+            monitor.connect_changed(move |_, _, _, _| {
+                let _ = &keep;
+                update();
+            });
+        }
     }
     for schema in [
         "org.gnome.desktop.a11y.interface",
@@ -1118,13 +1132,12 @@ fn watch_workspace_tint(
             return;
         };
         tint.set(Some(value));
-        let accessibility = gtk::gio::Settings::new("org.gnome.desktop.a11y.interface");
         let (appearance, theme, accent) = shell_customization(workspace);
         apply_shell_appearance(
             &settings,
             &provider,
             appearance,
-            accessibility.boolean("high-contrast"),
+            shell_high_contrast(),
             theme,
             accent,
             tint.get(),
@@ -3553,27 +3566,39 @@ fn settings_panel_for(workspace: usize, system: bool) -> (GtkBox, SettingsSelect
         "Keyboard & Input",
         "Pointer and scrolling choices are saved automatically.",
     );
-    input_page.append(&setting_choice_row(
-        "Scrolling speed",
-        "Adjust wheel and touchpad scrolling. Changes apply immediately.",
-        [
-            (
-                "Slow",
-                PreferenceCommand::ScrollSpeed("slow").encode(),
-                scroll_speed == "slow",
-            ),
-            (
-                "Standard",
-                PreferenceCommand::ScrollSpeed("standard").encode(),
-                scroll_speed == "standard",
-            ),
-            (
-                "Fast",
-                PreferenceCommand::ScrollSpeed("fast").encode(),
-                scroll_speed == "fast",
-            ),
-        ],
-    ));
+    input_page.append(&if let Some(speed) = locked_preference("scroll-speed") {
+        managed_row(
+            "Scrolling speed",
+            "How fast the wheel and the touchpad scroll.",
+            match speed.as_str() {
+                "slow" => "Slow",
+                "fast" => "Fast",
+                _ => "Standard",
+            },
+        )
+    } else {
+        setting_choice_row(
+            "Scrolling speed",
+            "Adjust wheel and touchpad scrolling. Changes apply immediately.",
+            [
+                (
+                    "Slow",
+                    PreferenceCommand::ScrollSpeed("slow").encode(),
+                    scroll_speed == "slow",
+                ),
+                (
+                    "Standard",
+                    PreferenceCommand::ScrollSpeed("standard").encode(),
+                    scroll_speed == "standard",
+                ),
+                (
+                    "Fast",
+                    PreferenceCommand::ScrollSpeed("fast").encode(),
+                    scroll_speed == "fast",
+                ),
+            ],
+        )
+    });
     input_page.append(&natural_scrolling_toggle_row(natural_scroll == "enabled"));
     if system {
         input_page.append(&idle_settings::hot_corners());
@@ -3702,12 +3727,20 @@ fn settings_panel_for(workspace: usize, system: bool) -> (GtkBox, SettingsSelect
         reduced_motion,
         PreferenceCommand::ReducedMotion,
     ));
-    accessibility_page.append(&accessibility_toggle_row(
-        "High contrast",
-        "Strengthen boundaries and focus indicators across supported surfaces.",
-        high_contrast,
-        PreferenceCommand::HighContrast,
-    ));
+    accessibility_page.append(&if let Some(state) = locked_preference("high-contrast") {
+        managed_row(
+            "High contrast",
+            "Strengthen boundaries and focus indicators across supported surfaces.",
+            if state == "enabled" { "On" } else { "Off" },
+        )
+    } else {
+        accessibility_toggle_row(
+            "High contrast",
+            "Strengthen boundaries and focus indicators across supported surfaces.",
+            high_contrast,
+            PreferenceCommand::HighContrast,
+        )
+    });
     let (audio_page, refresh_audio) = if !system {
         (
             GtkBox::new(Orientation::Vertical, 0),
@@ -4880,6 +4913,37 @@ fn natural_scrolling_toggle_row(enabled: bool) -> GtkBox {
         }
     });
     row.append(&toggle);
+    row
+}
+
+/// The value that the administrator locked. It can change while the shell runs. The
+/// compositor publishes the policy in force and applies the locks, this shows them.
+fn locked_preference(key: &str) -> Option<String> {
+    let policy = fs::read_to_string(outpost_tokens::runtime_path(MACHINE_POLICY_STATE_FILE));
+    locked_value(&policy.ok()?, key)
+}
+
+fn locked_value(policy: &str, key: &str) -> Option<String> {
+    let policy = MachinePolicy::parse(policy).ok()?;
+    policy.preference_locked(key).map(str::to_owned)
+}
+
+/// The value that an administrator locked, in the place of the control.
+fn managed_row(title: &str, detail: &str, value: &str) -> GtkBox {
+    let row = GtkBox::new(Orientation::Horizontal, 12);
+    row.add_css_class("outpost-setting-row");
+    row.append(&information_content(title, detail));
+    let state = GtkBox::new(Orientation::Vertical, 2);
+    for (text, class) in [
+        (value, "outpost-setting-title"),
+        ("Managed by your administrator", "outpost-setting-detail"),
+    ] {
+        let label = Label::new(Some(text));
+        label.add_css_class(class);
+        label.set_halign(Align::End);
+        state.append(&label);
+    }
+    row.append(&state);
     row
 }
 
@@ -6246,6 +6310,17 @@ mod tests {
             "stack.set_vhomogeneous(false);
     stack.set_hhomogeneous(false);"
         ));
+    }
+
+    #[test]
+    fn a_published_policy_names_the_locked_values() {
+        let plain = super::MachinePolicy::default().canonical();
+        let locked = format!("{plain}preference-lock-scroll-speed=slow\n");
+        let speed = |policy: &str| super::locked_value(policy, "scroll-speed");
+        assert_eq!(speed(&locked).as_deref(), Some("slow"));
+        assert_eq!(super::locked_value(&locked, "high-contrast"), None);
+        assert_eq!(speed(&plain), None);
+        assert_eq!(speed(""), None);
     }
 
     #[test]

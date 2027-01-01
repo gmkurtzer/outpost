@@ -20,6 +20,13 @@ pub const EXTENSION_MANIFEST_VERSION: i64 = 1;
 pub const WORKSPACE_POLICY_VERSION: u16 = 3;
 pub const MACHINE_POLICY_VERSION: u16 = 3;
 
+/// Every preference that an administrator may lock, with the values it accepts.
+/// The keys are the names in the person's preferences file.
+pub const LOCKABLE_PREFERENCES: [(&str, &[&str]); 2] = [
+    ("scroll-speed", &["slow", "standard", "fast"]),
+    ("high-contrast", &["enabled", "disabled"]),
+];
+
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ScreensaverKind {
     EmberField,
@@ -118,6 +125,7 @@ pub struct MachinePolicy {
     require_screen_lock: bool,
     maximum_screensaver_idle_seconds: Option<u32>,
     maximum_screensaver_lock_delay_seconds: Option<u32>,
+    preference_locks: BTreeMap<String, String>,
 }
 
 impl Default for MachinePolicy {
@@ -140,6 +148,7 @@ impl Default for MachinePolicy {
             require_screen_lock: false,
             maximum_screensaver_idle_seconds: None,
             maximum_screensaver_lock_delay_seconds: None,
+            preference_locks: BTreeMap::new(),
         }
     }
 }
@@ -158,6 +167,7 @@ impl MachinePolicy {
         let mut require_screen_lock = None;
         let mut maximum_screensaver_idle_seconds = None;
         let mut maximum_screensaver_lock_delay_seconds = None;
+        let mut preference_locks = BTreeMap::new();
         for raw_line in contents.lines() {
             let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -168,6 +178,19 @@ impl MachinePolicy {
                 .ok_or(ContractError::InvalidMachinePolicy)?;
             let key = key.trim();
             let value = value.trim();
+            if let Some(name) = key.strip_prefix("preference-lock-") {
+                let accepted = LOCKABLE_PREFERENCES
+                    .iter()
+                    .any(|(key, values)| *key == name && values.contains(&value));
+                if !accepted
+                    || preference_locks
+                        .insert(name.to_owned(), value.to_owned())
+                        .is_some()
+                {
+                    return Err(ContractError::InvalidMachinePolicy);
+                }
+                continue;
+            }
             match key {
                 "version" if version.is_none() => version = value.parse::<u16>().ok(),
                 "allowed-profiles" if allowed_profiles.is_none() => {
@@ -263,7 +286,13 @@ impl MachinePolicy {
             } else {
                 None
             },
+            preference_locks,
         })
+    }
+
+    /// The locked value of a preference, or None when the person may change it.
+    pub fn preference_locked(&self, key: &str) -> Option<&str> {
+        self.preference_locks.get(key).map(String::as_str)
     }
 
     pub fn canonical(&self) -> String {
@@ -274,8 +303,13 @@ impl MachinePolicy {
             .collect::<Vec<_>>()
             .join(",");
         let capabilities = serialize_capability_set(&self.allowed_capabilities);
+        let locks = self
+            .preference_locks
+            .iter()
+            .map(|(key, value)| format!("preference-lock-{key}={value}\n"))
+            .collect::<String>();
         format!(
-            "version={MACHINE_POLICY_VERSION}\nallowed-profiles={profiles}\nallowed-capabilities={capabilities}\nallow-root={}\nallow-network={}\nallow-read-write-shares={}\nrequire-selinux-enforcing={}\nrequired-selinux-policy={}\nallowed-screensavers={}\nrequire-screen-lock={}\nmaximum-screensaver-idle-seconds={}\nmaximum-screensaver-lock-delay-seconds={}\n",
+            "version={MACHINE_POLICY_VERSION}\nallowed-profiles={profiles}\nallowed-capabilities={capabilities}\nallow-root={}\nallow-network={}\nallow-read-write-shares={}\nrequire-selinux-enforcing={}\nrequired-selinux-policy={}\nallowed-screensavers={}\nrequire-screen-lock={}\nmaximum-screensaver-idle-seconds={}\nmaximum-screensaver-lock-delay-seconds={}\n{locks}",
             policy_boolean(self.root_access_allowed),
             policy_boolean(self.network_access_allowed),
             policy_boolean(self.read_write_shares_allowed),
@@ -1832,6 +1866,34 @@ mod tests {
                 .seal(),
             Err(ContractError::ReadWriteSharesProhibited)
         );
+    }
+
+    #[test]
+    fn preference_locks_are_optional_and_checked_against_the_table() {
+        let plain = MachinePolicy::default().canonical();
+        let policy = MachinePolicy::parse(&plain).unwrap();
+        assert_eq!(policy.preference_locked("scroll-speed"), None);
+
+        let locked = MachinePolicy::parse(&format!(
+            "{plain}preference-lock-scroll-speed=slow\npreference-lock-high-contrast=enabled\n"
+        ))
+        .unwrap();
+        assert_eq!(locked.preference_locked("scroll-speed"), Some("slow"));
+        assert_eq!(locked.preference_locked("high-contrast"), Some("enabled"));
+        assert_eq!(MachinePolicy::parse(&locked.canonical()), Ok(locked));
+
+        for lines in [
+            "preference-lock-natural-scroll=enabled\n",
+            "preference-lock-scroll-speed=quick\n",
+            "preference-lock-high-contrast=yes\n",
+            "preference-lock-scroll-speed=slow\npreference-lock-scroll-speed=fast\n",
+        ] {
+            assert_eq!(
+                MachinePolicy::parse(&format!("{plain}{lines}")),
+                Err(ContractError::InvalidMachinePolicy),
+                "{lines}"
+            );
+        }
     }
 
     #[test]

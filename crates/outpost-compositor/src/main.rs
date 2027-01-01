@@ -170,6 +170,7 @@ const METRICS_FILE: &str = "outpost-gate4-metrics";
 const SHELL_SOCKET_FILE: &str = "outpost-shell-v1.sock";
 const WINDOW_STATE_PREFIX: &str = "outpost-windows-v2-";
 const WORKSPACE_POLICY_PREFIX: &str = "outpost-workspace-policy-v1-";
+const MACHINE_POLICY_STATE_FILE: &str = "outpost-machine-policy-v1";
 const WORKSPACE_AUDIT_FILE: &str = "outpost-workspace-audit-v1.log";
 const MACHINE_POLICY_PATH: &str = "/etc/outpost/policy.conf";
 const LEGACY_DEMO_PATHS: [&str; 3] = [
@@ -478,6 +479,17 @@ impl SessionAction {
                 vec!["poweroff".into(), "--no-ask-password".into()],
             )),
         }
+    }
+}
+
+/// Refuses a command whose preference the administrator locked. The command has
+/// the name of its preference.
+fn ensure_preference_unlocked(policy: &MachinePolicy, words: &[&str]) -> Result<(), String> {
+    match words {
+        ["v1", key, ..] if policy.preference_locked(key).is_some() => {
+            Err("That preference is managed by administrator policy.".to_owned())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -1600,6 +1612,22 @@ impl Preferences {
         }
     }
 
+    /// The administrator's lock, else the person's own choice.
+    fn effective_scroll_speed(&self, policy: &MachinePolicy) -> ScrollSpeed {
+        policy
+            .preference_locked("scroll-speed")
+            .and_then(ScrollSpeed::parse)
+            .unwrap_or(self.scroll_speed)
+    }
+
+    /// The administrator's lock, else the person's own choice.
+    fn effective_high_contrast(&self, policy: &MachinePolicy) -> bool {
+        policy
+            .preference_locked("high-contrast")
+            .and_then(parse_enabled_state)
+            .unwrap_or(self.high_contrast)
+    }
+
     fn save(&self, path: &Path) -> io::Result<()> {
         let Some(directory) = path.parent() else {
             return Err(io::Error::new(
@@ -1815,17 +1843,21 @@ fn publish_desktop_settings(
     Ok(())
 }
 
+fn publish_high_contrast(high_contrast: bool) -> io::Result<()> {
+    set_gsetting(
+        "org.gnome.desktop.a11y.interface",
+        "high-contrast",
+        if high_contrast { "true" } else { "false" },
+    )
+}
+
 fn publish_accessibility_settings(reduced_motion: bool, high_contrast: bool) -> io::Result<()> {
     set_gsetting(
         "org.gnome.desktop.interface",
         "enable-animations",
         if reduced_motion { "false" } else { "true" },
     )?;
-    set_gsetting(
-        "org.gnome.desktop.a11y.interface",
-        "high-contrast",
-        if high_contrast { "true" } else { "false" },
-    )
+    publish_high_contrast(high_contrast)
 }
 
 fn configure_gtk_theme(command: &mut Command) {
@@ -1848,8 +1880,18 @@ fn publish_workspace_tint(workspace: usize, tint: outpost_tokens::WorkspaceTint)
 }
 
 fn publish_shell_tint(path: PathBuf, tint: outpost_tokens::WorkspaceTint) -> io::Result<()> {
+    publish_shell_state(path, &format!("{}\n", tint.label()))
+}
+
+/// The policy in force. The policy file itself can be faulty or newer.
+fn publish_machine_policy(policy: &MachinePolicy) -> io::Result<()> {
+    let path = outpost_tokens::runtime_path(MACHINE_POLICY_STATE_FILE);
+    publish_shell_state(path, &policy.canonical())
+}
+
+fn publish_shell_state(path: PathBuf, text: &str) -> io::Result<()> {
     let temporary = path.with_extension("tmp");
-    fs::write(&temporary, format!("{}\n", tint.label()))?;
+    fs::write(&temporary, text)?;
     fs::rename(temporary, path)
 }
 
@@ -4405,6 +4447,8 @@ struct State {
     machine_policy: MachinePolicy,
     machine_policy_present: bool,
     last_machine_policy_check: Instant,
+    policy_unpublished: bool,
+    contrast_unpublished: bool,
     selinux_state: SelinuxState,
     workspace_buffers: Vec<WorkspaceBuffers>,
     surfaces: Vec<SurfaceRecord>,
@@ -5124,11 +5168,32 @@ impl State {
             .map_err(io::Error::other)
     }
 
+    /// The shell shows the locks of the published policy, applications read high
+    /// contrast from GSettings. A failed write is tried again.
+    fn publish_preference_locks(&mut self) {
+        if self.policy_unpublished {
+            match publish_machine_policy(&self.machine_policy) {
+                Ok(()) => self.policy_unpublished = false,
+                Err(error) => tracing::error!(?error, "could not publish the policy in force"),
+            }
+        }
+        if self.contrast_unpublished {
+            let high_contrast = self
+                .preferences
+                .effective_high_contrast(&self.machine_policy);
+            match publish_high_contrast(high_contrast) {
+                Ok(()) => self.contrast_unpublished = false,
+                Err(error) => tracing::error!(?error, "could not publish the locked contrast"),
+            }
+        }
+    }
+
     fn reload_machine_policy_if_needed(&mut self, now: Instant) {
         if now.duration_since(self.last_machine_policy_check) < Duration::from_secs(1) {
             return;
         }
         self.last_machine_policy_check = now;
+        self.publish_preference_locks();
         let (candidate, present) =
             match load_optional_machine_policy(Path::new(MACHINE_POLICY_PATH), 0) {
                 Ok(policy) => policy,
@@ -5167,8 +5232,13 @@ impl State {
                 }
             }
         }
+        // Without a change of this lock, a contrast set in GSettings stays.
+        self.contrast_unpublished |= candidate.preference_locked("high-contrast")
+            != self.machine_policy.preference_locked("high-contrast");
         self.machine_policy = candidate;
         self.machine_policy_present = present;
+        self.policy_unpublished = true;
+        self.publish_preference_locks();
         self.workspace_creation = None;
         if workspace_restrictive {
             for workspace in running {
@@ -7104,6 +7174,7 @@ impl State {
         requesting_workspace: Option<usize>,
     ) -> Result<(), String> {
         let words = command.split_whitespace().collect::<Vec<_>>();
+        ensure_preference_unlocked(&self.machine_policy, &words)?;
         if let Some(capability) = shell_command_capability(&words) {
             if !self.machine_policy.capability_allowed(capability) {
                 return Err(format!(
@@ -7437,8 +7508,12 @@ impl State {
                 let enabled = parse_enabled_state(state).ok_or_else(|| {
                     "The requested motion preference is not available.".to_owned()
                 })?;
-                publish_accessibility_settings(enabled, self.preferences.high_contrast)
-                    .map_err(|error| format!("Reduced motion could not be applied: {error}"))?;
+                publish_accessibility_settings(
+                    enabled,
+                    self.preferences
+                        .effective_high_contrast(&self.machine_policy),
+                )
+                .map_err(|error| format!("Reduced motion could not be applied: {error}"))?;
                 self.preferences.reduced_motion = enabled;
                 self.persist_preferences();
                 if enabled && let Some(preview) = self.snap_preview {
@@ -10110,19 +10185,22 @@ impl State {
                     return;
                 }
                 self.send_pointer_motion(event.time_msec());
+                let scroll_speed = self
+                    .preferences
+                    .effective_scroll_speed(&self.machine_policy);
                 if event.source() == AxisSource::Wheel {
                     let horizontal = scaled_axis_value(
                         event.source(),
                         event.amount(Axis::Horizontal),
                         event.amount_v120(Axis::Horizontal),
-                        self.preferences.scroll_speed,
+                        scroll_speed,
                     )
                     .unwrap_or_default();
                     let vertical = scaled_axis_value(
                         event.source(),
                         event.amount(Axis::Vertical),
                         event.amount_v120(Axis::Vertical),
-                        self.preferences.scroll_speed,
+                        scroll_speed,
                     )
                     .unwrap_or_default();
                     if horizontal != 0.0 || vertical != 0.0 {
@@ -10150,7 +10228,7 @@ impl State {
                             event.amount(Axis::Vertical),
                             event.amount_v120(Axis::Horizontal),
                             event.amount_v120(Axis::Vertical),
-                            self.preferences.scroll_speed,
+                            scroll_speed,
                             event.relative_direction(Axis::Horizontal),
                             event.relative_direction(Axis::Vertical),
                         ),
@@ -12893,6 +12971,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         machine_policy,
         machine_policy_present,
         last_machine_policy_check: Instant::now(),
+        policy_unpublished: false,
+        contrast_unpublished: false,
         selinux_state,
         workspace_buffers,
         surfaces: Vec::new(),
@@ -12941,8 +13021,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     publish_accessibility_settings(
         state.preferences.reduced_motion,
-        state.preferences.high_contrast,
+        state
+            .preferences
+            .effective_high_contrast(&state.machine_policy),
     )?;
+    publish_machine_policy(&state.machine_policy)?;
     state.publish_all_window_state();
     if greeter_mode {
         let greeter = spawn_greeter(&socket_name)?;
@@ -17059,6 +17142,58 @@ mod tests {
         assert_ne!(changed.1, initial.1);
         upload.update((4, 4).into(), std::rc::Rc::new(vec![255; 4 * 4 * 4]));
         assert_ne!(identity(&upload.buffer).0, initial.0);
+    }
+
+    fn policy_with_locks(lines: &str) -> MachinePolicy {
+        MachinePolicy::parse(&format!("{}{lines}", MachinePolicy::default().canonical())).unwrap()
+    }
+
+    #[test]
+    fn the_command_of_a_locked_preference_is_refused() {
+        // Every command passes this check before it is carried out.
+        let refused = |lock: &str, words: &[&str]| {
+            ensure_preference_unlocked(&policy_with_locks(lock), words).is_err()
+        };
+        let (speed, contrast) = (
+            ["v1", "scroll-speed", "fast"],
+            ["v1", "high-contrast", "enabled"],
+        );
+        for (lock, locked, free) in [
+            ("preference-lock-scroll-speed=slow\n", speed, contrast),
+            ("preference-lock-high-contrast=disabled\n", contrast, speed),
+        ] {
+            assert!(refused(lock, &locked), "{lock}");
+            assert!(!refused(lock, &free), "{lock}");
+            assert!(!refused("", &locked));
+        }
+    }
+
+    #[test]
+    fn every_lockable_value_is_one_that_the_preferences_accept() {
+        for (key, values) in outpost_platform::LOCKABLE_PREFERENCES {
+            for value in values {
+                let accepted = match key {
+                    "scroll-speed" => ScrollSpeed::parse(value).is_some(),
+                    "high-contrast" => parse_enabled_state(value).is_some(),
+                    _ => false,
+                };
+                assert!(accepted, "{key}={value}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_lock_wins_and_the_own_choice_stays_saved() {
+        let own = Preferences::parse("scroll-speed=slow\nhigh-contrast=enabled\n");
+        let locked = policy_with_locks(
+            "preference-lock-scroll-speed=fast\npreference-lock-high-contrast=disabled\n",
+        );
+        assert_eq!(own.effective_scroll_speed(&locked), ScrollSpeed::Fast);
+        assert!(!own.effective_high_contrast(&locked));
+        let saved = Preferences::parse(&own.serialize());
+        let unlocked = MachinePolicy::default();
+        assert_eq!(saved.effective_scroll_speed(&unlocked), ScrollSpeed::Slow);
+        assert!(saved.effective_high_contrast(&unlocked));
     }
 
     #[test]
