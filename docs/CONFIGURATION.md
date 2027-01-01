@@ -4,7 +4,7 @@ Outpost uses nested TOML with `schema_version = 1`:
 
 - Personal choices: `$XDG_CONFIG_HOME/outpost/config.toml`, normally
   `~/.config/outpost/config.toml`.
-- Administrator overrides: `/etc/outpost/config.toml`, owned by root and not
+- Administrator overrides: `/etc/outpost/overrides.toml`, owned by root and not
   writable by group or others. The containing directory must also be trusted.
 - Precedence for each leaf: administrator, personal choice, built-in default.
   A table does not lock omitted settings. There is no separate locks table.
@@ -34,17 +34,17 @@ outpost config set overview.settings.clock_format
 outpost config set overview.settings.scroll_speed fast
 outpost config unset overview.settings.scroll_speed
 outpost config validate
-sudo outpost config --lock set overview.new_workspace.allow_root false
-sudo outpost config --lock set overview.settings.high_contrast true
-sudo outpost config --lock unset overview.settings.high_contrast
+sudo outpost config --override set overview.new_workspace.allow_root false
+sudo outpost config --override set overview.settings.high_contrast true
+sudo outpost config --override unset overview.settings.high_contrast
 ```
 
 `info KEY` and `set KEY` without a value show accepted values, the default,
 the current value/source, and lock/unlock examples without changing anything.
-Invalid-value errors also show accepted input. `unset --lock KEY` removes the
+Invalid-value errors also show accepted input. `unset --override KEY` removes the
 administrator override and restores the personal choice.
 
-Root writes require `--lock`; running under sudo never silently edits a user's
+Root writes require `--override`; running under sudo never silently edits a user's
 personal file. List/get report the effective value and its source. Unknown keys,
 invalid types, unsupported values and malformed files are rejected. The CLI and
 desktop coordinate atomic writes with a bounded file lock. A failed validation
@@ -111,6 +111,12 @@ make unsupported hardware modes available.
 
 ## Migration and recovery
 
+For installations from the early configuration preview, rename the administrator
+file `/etc/outpost/config.toml` to `/etc/outpost/overrides.toml` when updating.
+Do not overwrite an existing overrides file; merge its settings deliberately.
+The personal `config.toml` is unchanged.
+
+
 On first use, existing `preferences.conf` is read into the new personal file.
 The original remains untouched. Workspace inventory, titles, isolation choices,
 shares and remembered window sizes are retained in the internal `[state]` payload;
@@ -121,7 +127,7 @@ TOML policy leaves take precedence; unspecified leaves retain legacy policy.
 
 ```sh
 outpost config migrate
-sudo outpost config --lock migrate
+sudo outpost config --override migrate
 ```
 
 System migration copies the effective legacy policy into TOML without replacing

@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use toml::Value;
-pub const SYSTEM: &str = "/etc/outpost/config.toml";
+pub const SYSTEM: &str = "/etc/outpost/overrides.toml";
 pub const MAX_BYTES: u64 = 1024 * 1024;
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
@@ -620,7 +620,7 @@ impl Document {
                 .any(|key| describe(key).is_some_and(|s| s.policy))
         {
             return Err(invalid(
-                "authority policy belongs in /etc/outpost/config.toml",
+                "authority policy belongs in /etc/outpost/overrides.toml",
             ));
         }
 

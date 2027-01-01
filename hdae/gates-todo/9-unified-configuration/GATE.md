@@ -9,7 +9,7 @@ managed-control presentation ideas; its two-key wire format is not adopted.
 
 ## Goal and scope
 One typed registry and CLI for Outpost-owned desktop preferences and Workspace
-policy. `/etc/outpost/config.toml` values are enforced, user values live in
+policy. `/etc/outpost/overrides.toml` values are enforced, user values live in
 `$XDG_CONFIG_HOME/outpost/config.toml` (normally `~/.config/outpost/config.toml`).
 Precedence: system leaf, user leaf, built-in default. Parent table presence does
 not lock omitted leaves. Use existing GTK widgets and enforcement services.
@@ -20,7 +20,7 @@ must not create a second store for that data. Runtime inventories are not settin
 ## Acceptance criteria and verification plan
 - A1: nested, versioned TOML; typed values, unknown-key rejection and independent
   leaf precedence. Platform configuration unit/CLI tests, malformed fixtures.
-- A2: CLI list/get/set/unset/validate/migrate; root requires explicit --lock;
+- A2: CLI list/get/set/unset/validate/migrate; root requires explicit --override;
   user cannot change locked values; effective values report sources. CLI tests.
 - A3: atomic coordinated persistence; reject unsafe system files; preserve
   personal choices beneath locks and unrelated concurrent changes. Store tests.
@@ -69,10 +69,10 @@ must not create a second store for that data. Runtime inventories are not settin
   rerun also passed.
 
 ## CLI usability feedback
-Owner verified the VM behavior and requested discoverable values and `--lock`
+Owner verified the VM behavior and requested discoverable values and `--override`
 in place of `--system`. `config info KEY` and `config set KEY` without a value
 are read-only descriptions; invalid values report accepted input. Root uses
-`set --lock KEY VALUE` and `unset --lock KEY`. Storage and enforcement are unchanged.
+`set --override KEY VALUE` and `unset --override KEY`. Storage and enforcement are unchanged.
 This CLI follow-up passed platform tests (50 library, 3 extension and 2 config
 CLI tests), strict Clippy and the actual root-permission/native GTK test on Rocky.
 Committed locally; not yet redeployed to the demo VM.

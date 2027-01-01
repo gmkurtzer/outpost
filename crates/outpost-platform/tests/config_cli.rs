@@ -29,7 +29,7 @@ fn personal_cli_roundtrip_and_invalid_write_preserves_file() {
     assert!(text.contains("slow, standard, fast"));
     assert!(text.contains("Default: standard"));
     assert!(text.contains("fast\" [user]"));
-    assert!(text.contains("--lock"));
+    assert!(text.contains("--override"));
     assert!(!text.contains("--system"));
     let missing = run(&["config", "set", "overview.settings.scroll_speed"]);
     assert!(missing.status.success());
@@ -57,7 +57,7 @@ fn personal_cli_roundtrip_and_invalid_write_preserves_file() {
     assert!(
         !run(&[
             "config",
-            "--lock",
+            "--override",
             "set",
             "overview.settings.high_contrast",
             "true"

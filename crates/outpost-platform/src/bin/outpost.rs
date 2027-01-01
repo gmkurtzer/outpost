@@ -11,11 +11,11 @@ fn run() -> io::Result<()> {
     let mut args = env::args().skip(1).collect::<Vec<_>>();
     if args.first().map(String::as_str) != Some("config") {
         return Err(io::Error::other(
-            "usage: outpost config [--lock] list|get KEY|info KEY|set KEY [VALUE]|unset KEY|validate|migrate",
+            "usage: outpost config [--override] list|get KEY|info KEY|set KEY [VALUE]|unset KEY|validate|migrate",
         ));
     }
     args.remove(0);
-    let global = if let Some(i) = args.iter().position(|s| s == "--lock") {
+    let global = if let Some(i) = args.iter().position(|s| s == "--override") {
         args.remove(i);
         true
     } else {
@@ -25,7 +25,7 @@ fn run() -> io::Result<()> {
     if global && !root {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "--lock requires root",
+            "--override requires root",
         ));
     }
     let path = if global {
@@ -38,7 +38,7 @@ fn run() -> io::Result<()> {
     let mutating = matches!(words.as_slice(), ["set", _, _] | ["unset", _] | ["migrate"]);
     if root && !global && mutating {
         return Err(io::Error::other(
-            "root writes require explicit --lock; run without sudo for personal settings",
+            "root writes require explicit --override; run without sudo for personal settings",
         ));
     }
     if !global && !root && !information {
@@ -100,14 +100,14 @@ fn run() -> io::Result<()> {
             println!(
                 "Scope: {}",
                 if spec.policy {
-                    "administrator policy; root and --lock required"
+                    "administrator policy; root and --override required"
                 } else {
-                    "personal preference; root can enforce with --lock"
+                    "personal preference; root can enforce with --override"
                 }
             );
             println!("Set: outpost config set {} VALUE", spec.key);
-            println!("Lock: sudo outpost config set --lock {} VALUE", spec.key);
-            println!("Unlock: sudo outpost config unset --lock {}", spec.key);
+            println!("Override: sudo outpost config set --override {} VALUE", spec.key);
+            println!("Remove override: sudo outpost config unset --override {}", spec.key);
         }
         ["validate"] => {
             config::read(&path, global)?;
@@ -118,7 +118,7 @@ fn run() -> io::Result<()> {
             let spec = config::describe(key).ok_or_else(|| io::Error::other("unknown key"))?;
             if spec.policy && !global {
                 return Err(io::Error::other(
-                    "Workspace authority policy requires root and --lock; personal Workspace choices remain in Workspace Settings",
+                    "Workspace authority policy requires root and --override; personal Workspace choices remain in Workspace Settings",
                 ));
             }
             let value = spec.parse_value(value).map_err(|error| {
@@ -195,7 +195,7 @@ fn run() -> io::Result<()> {
         }
         _ => {
             return Err(io::Error::other(
-                "usage: outpost config [--lock] list|get KEY|info KEY|set KEY [VALUE]|unset KEY|validate|migrate",
+                "usage: outpost config [--override] list|get KEY|info KEY|set KEY [VALUE]|unset KEY|validate|migrate",
             ));
         }
     }

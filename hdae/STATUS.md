@@ -1,6 +1,10 @@
 # Active: unified configuration
 
-Owner CLI feedback implemented: `--lock` replaces `--system`; `info KEY` and
+Owner further requested `/etc/outpost/overrides.toml` for administrator values.
+On the next demo deployment, move the existing administrator preview file to this
+new name before restarting; preserve its values.
+
+Owner CLI feedback implemented: `--override` replaces `--system`; `info KEY` and
 `set KEY` without a value describe accepted input, default and effective source
 without writing. Platform tests, strict Clippy and real permission/GTK checks
 passed on isolated Rocky VM. This follow-up is not yet on the demo VM.
