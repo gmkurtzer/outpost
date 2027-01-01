@@ -81,7 +81,11 @@ must not create a second store for that data. Runtime inventories are not settin
   and retry. Imported file availability still depends on the target machine.
 - Test-only GTK display fixtures are separate from full-session input evidence.
   No physical hardware, screen-reader, RPM upgrade, or hosted Actions pass is claimed.
-- No laptop or demo VM deployment. Only the disposable test VM was installed.
+- Owner subsequently requested demo VM deployment. Installed and verified
+  `0.1.0-0.1.git553a7b285126.el10.aarch64` on port 2222; active OLM binary matches
+  installed executable, greeter running, personal TOML validates. No laptop deployment.
+  Full RPM build/check/payload verification passed after correcting the staging
+  fixture to include the CLI (`553a7b2`).
 
 ## Remaining work and review
 - [x] Final appearance persistence and permission/native GTK reruns passed.

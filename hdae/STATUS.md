@@ -8,8 +8,11 @@ configuration override/failure/restoration test passed in 11 seconds. Complete
 release build and staged install passed on isolated Rocky VM 2223.
 Final ordinary appearance persistence passed in 19 seconds; real-permissions
 and native GTK reruns passed.
-The gate manifest owns detailed evidence and limitations. Next: owner review and explicit authorization to publish the dedicated branch/PR. No publication,
-merge, laptop or demo deployment authorized. Active skill discovery:
+The gate manifest owns detailed evidence and limitations. Next: owner review and explicit authorization to publish the dedicated branch/PR. Owner subsequently authorized demo VM redeployment: RPM
+`0.1.0-0.1.git553a7b285126.el10.aarch64` installed on port 2222; login manager
+active and running binary matches installed file; greeter running; configuration
+validates. RPM staging fixture corrected in signed commit `553a7b2`. No publication,
+merge or laptop deployment authorized. Active skill discovery:
 `.agents/skills/hdae-development/SKILL.md`; complete reload required after context
 shift. Older checkpoints below are historical.
 
