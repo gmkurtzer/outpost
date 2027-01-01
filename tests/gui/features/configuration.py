@@ -31,7 +31,7 @@ def test_configuration_reload_and_override(desktop, report):
     try:
         desktop.guest('outpost config set overview.settings.reduced_motion true')
         expect('false')
-        desktop.guest('sudo -n outpost config --system set overview.settings.reduced_motion false')
+        desktop.guest('sudo -n outpost config --lock set overview.settings.reduced_motion false')
         expect('true')
         desktop.guest('if outpost config set overview.settings.reduced_motion true; then exit 1; fi')
         # Explicit fault injection: malformed policy must not replace the last valid state.

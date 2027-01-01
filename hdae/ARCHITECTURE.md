@@ -562,7 +562,7 @@ menus and confirmations do not erase persistent footer/status controls.
 Gate 9 introduces a typed TOML registry in outpost-platform. System leaves in
 `/etc/outpost/config.toml` override personal leaves in the XDG configuration file;
 presence is enforcement, not an administrator default. Omitted sibling leaves
-remain user-controlled. The root CLI uses explicit `--system`, and desktop writes
+remain user-controlled. The root CLI uses explicit `--lock`, and desktop writes
 preserve saved personal values beneath overrides. Existing Workspace sealing and
 supervision enforce authority policy; GTK managed rows are presentation only.
 Existing service-owned data stays with its service. See

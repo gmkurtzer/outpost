@@ -373,6 +373,59 @@ fn invalid(s: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s.into())
 }
 impl Setting {
+    /// Human-readable accepted input, derived from the same typed registry.
+    pub fn accepted_values(&self) -> String {
+        match self.legacy.as_str() {
+            "accent" => return "amber, teal, sky, violet, rose, lime".into(),
+            "application-scale-percent" => return "85, 100, 115 (percent)".into(),
+            "screensaver-idle-seconds" => return "60, 300, 600, 900, 1800, 3600 (seconds)".into(),
+            "screensaver-lock-delay-seconds" => return "0, 5, 30, 300 (seconds), never".into(),
+            "screensaver" | "screensaver-pool" | "allowed-screensavers" => {
+                let ids = crate::ScreensaverKind::ALL.map(|v| v.label()).join(", ");
+                return if matches!(self.kind, Kind::List) {
+                    format!("comma-separated IDs: {ids}")
+                } else {
+                    ids
+                };
+            }
+            "allowed-profiles" => {
+                return crate::WorkspaceProfile::ALL.map(|v| v.label()).join(", ")
+                    + " (comma-separated)";
+            }
+            "allowed-capabilities" => {
+                return crate::WorkspaceCapability::ALL
+                    .map(|v| v.label())
+                    .join(", ")
+                    + " (comma-separated), none";
+            }
+            "overview-background" => {
+                return "bundled background ID, default, or imported:FILE".into();
+            }
+            "favorite-applications" => {
+                return "comma-separated application IDs; empty string clears the list".into();
+            }
+            _ => {}
+        }
+        if self.legacy.ends_with(".rail-size") {
+            return "44, 56, 68 (pixels)".into();
+        }
+        if self.legacy.ends_with(".background") {
+            return "bundled background ID, default, or imported:FILE".into();
+        }
+        if self.legacy.starts_with("shortcut.") {
+            return "hexadecimal XKB-symbol:modifier-mask (for example 6d:8), or none".into();
+        }
+        match self.kind {
+            Kind::Bool => "true, false".into(),
+            Kind::Choice(values) => values.join(", "),
+            Kind::Integer(min, max) => format!("integer from {min} to {max}"),
+            Kind::Timeout => "60–14400 (seconds), never".into(),
+            Kind::Delay => "0–86400 (seconds), never".into(),
+            Kind::Text => "text (up to 4096 characters; no control characters)".into(),
+            Kind::List => "comma-separated IDs".into(),
+            Kind::Displays => "TOML array of display tables (name, width, height, refresh, rotation, scale, x, y); [] for automatic layout".into(),
+        }
+    }
     pub fn parse_value(&self, s: &str) -> io::Result<Value> {
         let s = if self.policy && matches!(self.kind, Kind::Delay) && s == "any" {
             "never"

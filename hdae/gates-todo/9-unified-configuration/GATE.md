@@ -20,7 +20,7 @@ must not create a second store for that data. Runtime inventories are not settin
 ## Acceptance criteria and verification plan
 - A1: nested, versioned TOML; typed values, unknown-key rejection and independent
   leaf precedence. Platform configuration unit/CLI tests, malformed fixtures.
-- A2: CLI list/get/set/unset/validate/migrate; root requires explicit --system;
+- A2: CLI list/get/set/unset/validate/migrate; root requires explicit --lock;
   user cannot change locked values; effective values report sources. CLI tests.
 - A3: atomic coordinated persistence; reject unsafe system files; preserve
   personal choices beneath locks and unrelated concurrent changes. Store tests.
@@ -67,6 +67,15 @@ must not create a second store for that data. Runtime inventories are not settin
   updated its assertion to the CLI and reset/migrate the disposable fixture each run.
   Final real-session rerun passed in 19 seconds; the final permissions/native GTK
   rerun also passed.
+
+## CLI usability feedback
+Owner verified the VM behavior and requested discoverable values and `--lock`
+in place of `--system`. `config info KEY` and `config set KEY` without a value
+are read-only descriptions; invalid values report accepted input. Root uses
+`set --lock KEY VALUE` and `unset --lock KEY`. Storage and enforcement are unchanged.
+This CLI follow-up passed platform tests (50 library, 3 extension and 2 config
+CLI tests), strict Clippy and the actual root-permission/native GTK test on Rocky.
+Committed locally; not yet redeployed to the demo VM.
 
 ## Decisions and limitations
 - Incorporated #97's backend enforcement and managed-control goals; did not merge

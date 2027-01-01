@@ -23,6 +23,21 @@ fn personal_cli_roundtrip_and_invalid_write_preserves_file() {
     assert!(String::from_utf8_lossy(&result.stdout).contains("fast\" [user]"));
     let path = dir.join("outpost/config.toml");
     let before = fs::read(&path).unwrap();
+    let info = run(&["config", "info", "overview.settings.scroll_speed"]);
+    assert!(info.status.success());
+    let text = String::from_utf8_lossy(&info.stdout);
+    assert!(text.contains("slow, standard, fast"));
+    assert!(text.contains("Default: standard"));
+    assert!(text.contains("fast\" [user]"));
+    assert!(text.contains("--lock"));
+    assert!(!text.contains("--system"));
+    let missing = run(&["config", "set", "overview.settings.scroll_speed"]);
+    assert!(missing.status.success());
+    assert_eq!(missing.stdout, info.stdout);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let invalid = run(&["config", "set", "overview.settings.scroll_speed", "warp"]);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("slow, standard, fast"));
     assert!(
         !run(&["config", "set", "overview.settings.scroll_speed", "warp"])
             .status
@@ -42,7 +57,7 @@ fn personal_cli_roundtrip_and_invalid_write_preserves_file() {
     assert!(
         !run(&[
             "config",
-            "--system",
+            "--lock",
             "set",
             "overview.settings.high_contrast",
             "true"
@@ -50,5 +65,33 @@ fn personal_cli_roundtrip_and_invalid_write_preserves_file() {
         .status
         .success()
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn missing_value_and_info_do_not_create_or_migrate_configuration() {
+    let dir = std::env::temp_dir().join(format!("outpost-cli-help-{}", std::process::id()));
+    fs::create_dir_all(dir.join("outpost")).unwrap();
+    fs::write(
+        dir.join("outpost/preferences.conf"),
+        "version=1\nclock-format=12-hour\n",
+    )
+    .unwrap();
+    for command in ["info", "set"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_outpost"))
+            .env("XDG_CONFIG_HOME", &dir)
+            .args(["config", command, "overview.settings.clock_format"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("12-hour") && text.contains("24-hour"));
+        assert!(!dir.join("outpost/config.toml").exists());
+        assert!(!dir.join("outpost/config.lock").exists());
+    }
     fs::remove_dir_all(dir).unwrap();
 }

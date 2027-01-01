@@ -29,15 +29,22 @@ choices remain underneath an override and return when it is removed.
 ```sh
 outpost config list
 outpost config get overview.settings.scroll_speed
+outpost config info overview.settings.clock_format
+outpost config set overview.settings.clock_format
 outpost config set overview.settings.scroll_speed fast
 outpost config unset overview.settings.scroll_speed
 outpost config validate
-sudo outpost config --system set overview.new_workspace.allow_root false
-sudo outpost config --system set overview.settings.high_contrast true
-sudo outpost config --system unset overview.settings.high_contrast
+sudo outpost config --lock set overview.new_workspace.allow_root false
+sudo outpost config --lock set overview.settings.high_contrast true
+sudo outpost config --lock unset overview.settings.high_contrast
 ```
 
-Root writes require `--system`; running under sudo never silently edits a user's
+`info KEY` and `set KEY` without a value show accepted values, the default,
+the current value/source, and lock/unlock examples without changing anything.
+Invalid-value errors also show accepted input. `unset --lock KEY` removes the
+administrator override and restores the personal choice.
+
+Root writes require `--lock`; running under sudo never silently edits a user's
 personal file. List/get report the effective value and its source. Unknown keys,
 invalid types, unsupported values and malformed files are rejected. The CLI and
 desktop coordinate atomic writes with a bounded file lock. A failed validation
@@ -114,7 +121,7 @@ TOML policy leaves take precedence; unspecified leaves retain legacy policy.
 
 ```sh
 outpost config migrate
-sudo outpost config --system migrate
+sudo outpost config --lock migrate
 ```
 
 System migration copies the effective legacy policy into TOML without replacing

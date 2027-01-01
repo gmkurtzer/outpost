@@ -1,5 +1,10 @@
 # Active: unified configuration
 
+Owner CLI feedback implemented: `--lock` replaces `--system`; `info KEY` and
+`set KEY` without a value describe accepted input, default and effective source
+without writing. Platform tests, strict Clippy and real permission/GTK checks
+passed on isolated Rocky VM. This follow-up is not yet on the demo VM.
+
 Owner approved [Gate 9](gates-todo/9-unified-configuration/GATE.md) on
 `hdae/unified-configuration`. Typed TOML registry/CLI, desktop persistence and
 reload, Workspace policy, managed controls and migration are implemented.
