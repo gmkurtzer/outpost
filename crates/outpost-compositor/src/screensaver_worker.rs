@@ -1,6 +1,6 @@
 //! Screensaver pixels cross a process boundary; lock state and input never do.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
     fs::File,
     io::{self, Read, Write},
@@ -151,10 +151,37 @@ struct Worker {
     ack: Vec<u8>,
     warmed: [bool; 6],
 }
+// Keep the device choice across worker resets. Only a number crosses the
+// process boundary, never the seat descriptor. Standalone thumbnail generation
+// has no display and can still use any available hardware.
+thread_local! {
+    static DISPLAY_GPU: Cell<DisplayGpu> = const { Cell::new(DisplayGpu::Unbound) };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DisplayGpu {
+    Unbound,
+    Direct(Option<u64>),
+}
+
+pub fn set_display_gpu(node: Option<u64>) {
+    let gpu = DisplayGpu::Direct(node);
+    if DISPLAY_GPU.replace(gpu) != gpu {
+        reset();
+    }
+}
+
+fn configure_renderer(command: &mut Command, gpu: DisplayGpu) {
+    command.arg("--screensaver-renderer");
+    if let DisplayGpu::Direct(node) = gpu {
+        command.arg(node.map_or_else(|| "cpu".to_owned(), |id| id.to_string()));
+    }
+}
+
 impl Worker {
     fn spawn() -> io::Result<Self> {
         let mut command = Command::new(std::env::current_exe()?);
-        command.arg("--screensaver-renderer");
+        configure_renderer(&mut command, DISPLAY_GPU.get());
         Self::spawn_command(command)
     }
     fn spawn_command(mut command: Command) -> io::Result<Self> {
@@ -414,7 +441,8 @@ pub fn frame(r: Request) -> Option<Rc<Vec<u8>>> {
 }
 
 pub fn run(mut render: impl FnMut(Request) -> io::Result<Vec<u8>>) -> io::Result<()> {
-    // No Wayland, DRM, input, session or lock descriptors are used by this mode.
+    // No compositor DRM master, Wayland, input, session or lock descriptors
+    // are inherited. The renderer may open its own unprivileged render node.
     let _ = std::fs::write("/proc/self/oom_score_adj", "500");
     let file = unsafe { File::from_raw_fd(3) };
     if file.metadata()?.len() != MAX_BYTES as u64 {
@@ -454,6 +482,28 @@ mod tests {
             reduced: false,
         }
     }
+    #[test]
+    fn display_device_survives_reset_and_missing_node_requests_cpu() {
+        fn args() -> Vec<String> {
+            let mut cmd = Command::new("renderer");
+            configure_renderer(&mut cmd, DISPLAY_GPU.get());
+            cmd.get_args()
+                .map(|a| a.to_str().unwrap().to_owned())
+                .collect()
+        }
+        assert_eq!(args(), ["--screensaver-renderer"]);
+        set_display_gpu(Some(1234));
+        reset();
+        assert_eq!(args(), ["--screensaver-renderer", "1234"]);
+        CLIENT.with(|client| client.borrow_mut().failed = true);
+        set_display_gpu(Some(5678));
+        CLIENT.with(|client| assert!(!client.borrow().failed));
+        assert_eq!(args(), ["--screensaver-renderer", "5678"]);
+        set_display_gpu(None);
+        assert_eq!(args(), ["--screensaver-renderer", "cpu"]);
+        DISPLAY_GPU.set(DisplayGpu::Unbound);
+    }
+
     #[test]
     fn animation_requests_coalesce_without_replaying_pending_frames() {
         let old = request();

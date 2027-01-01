@@ -13911,6 +13911,11 @@ fn create_direct_output(
         match attempt {
             Ok((mut output, notifier)) => {
                 tracing::info!(device=%path.display(), "selected DRM device");
+                let render_node = drm::DrmNode::from_file(&fd)
+                    .ok()
+                    .and_then(|card| card.node_with_type(drm::NodeType::Render))
+                    .and_then(Result::ok);
+                screensaver_worker::set_display_gpu(render_node.map(|node| node.dev_id()));
                 output.seat_fd = Some(fd);
                 return Ok((output, notifier));
             }

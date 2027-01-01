@@ -2,6 +2,8 @@
 //! texture preparation, compositing and overlays remain owned by cosmic.rs.
 use super::*;
 use smithay::backend::{
+    allocator::gbm::GbmDevice,
+    drm::{DrmNode, NodeType},
     egl::{self, EGLContext, EGLDevice, EGLDisplay},
     renderer::gles::ffi as gl,
 };
@@ -98,88 +100,136 @@ struct Gpu {
     night_first: usize,
     rings: u32,
 }
+fn select_gpu<T>(
+    arg: Option<&str>,
+    bound: impl FnOnce(u64) -> Result<T, String>,
+    unbound: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    match arg {
+        None => unbound(),
+        Some("cpu") => Err("display has no render node".into()),
+        Some(id) => bound(id.parse().map_err(|_| "invalid display render node")?),
+    }
+}
+
+fn open_display_gpu(id: u64) -> Result<EGLDisplay, String> {
+    // Reopen only the unprivileged render node. Enumerating EGL devices can
+    // open every GPU on the machine even when we filter before context creation.
+    let path = DrmNode::from_dev_id(id)
+        .ok()
+        .filter(|node| node.ty() == NodeType::Render)
+        .and_then(|node| node.dev_path())
+        .ok_or("display render node unavailable")?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    if DrmNode::from_file(&file).ok().map(|node| node.dev_id()) != Some(id) {
+        return Err("display render node changed".into());
+    }
+    let gbm = GbmDevice::new(std::sync::Arc::new(file)).map_err(|e| e.to_string())?;
+    unsafe { EGLDisplay::new(gbm) }.map_err(|e| e.to_string())
+}
+
+#[test]
+fn explicit_device_never_degrades_to_unbound_selection() {
+    let unexpected = || -> Result<u64, String> { panic!("enumerated unrelated GPUs") };
+    assert_eq!(select_gpu(None, Ok, || Ok(7)).unwrap(), 7);
+    assert_eq!(select_gpu(Some("42"), Ok, unexpected).unwrap(), 42);
+    let failed = select_gpu(Some("42"), |_| Err("unavailable".into()), unexpected);
+    assert_eq!(failed.unwrap_err(), "unavailable");
+    for arg in ["cpu", "bad"] {
+        assert!(select_gpu(Some(arg), |_| panic!("opened a GPU"), unexpected).is_err());
+    }
+    assert!(open_display_gpu(0).is_err());
+}
+
 impl Gpu {
     fn new() -> Result<Self, String> {
         if !cfg!(target_endian = "little") {
             return Err("CPU pixel format required on big-endian hosts".into());
         }
+        let mut args = std::env::args().skip(1);
+        let target = if args.next().as_deref() == Some("--screensaver-renderer") {
+            args.next()
+        } else {
+            None
+        };
+        select_gpu(
+            target.as_deref(),
+            |id| Self::from_display(open_display_gpu(id)?),
+            Self::unbound,
+        )
+    }
+
+    fn unbound() -> Result<Self, String> {
+        // Standalone asset generation and offscreen tests have no seat.
         let devices = EGLDevice::enumerate().map_err(|e| e.to_string())?;
         let mut failure = String::from("no hardware EGL device");
         for device in devices.filter(|d| !d.is_software()) {
-            // This process owns its EGL display, uses no window surface, and
-            // receives no compositor DRM master, input or authentication FDs.
-            let result =
-                unsafe { EGLDisplay::new(device) }.and_then(|display| EGLContext::new(&display));
-            let context = match result {
-                Ok(c) => c,
-                Err(e) => {
-                    failure = e.to_string();
-                    continue;
-                }
-            };
-            if let Err(e) = unsafe { context.make_current() } {
-                failure = e.to_string();
-                continue;
-            }
-            let gl = gl::Gles2::load_with(|s| unsafe { egl::get_proc_address(s) });
-            let name = unsafe { gl.GetString(gl::RENDERER) };
-            if name.is_null() {
-                failure = "GPU context unavailable".into();
-                continue;
-            }
-            let renderer = unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy();
-            let mut major = 0;
-            unsafe {
-                gl.GetIntegerv(gl::MAJOR_VERSION, &mut major);
-            }
-            if major < 3 {
-                failure = "OpenGL ES 3 required".into();
-                continue;
-            }
-            if ["llvmpipe", "softpipe", "software", "swrast"]
-                .iter()
-                .any(|s| renderer.to_lowercase().contains(s))
+            match unsafe { EGLDisplay::new(device) }
+                .map_err(|e| e.to_string())
+                .and_then(Self::from_display)
             {
-                failure = String::from("software GL device");
-                continue;
+                Ok(gpu) => return Ok(gpu),
+                Err(e) => failure = e,
             }
-            let program = match unsafe { compile(&gl, VERTEX, FRAGMENT) } {
-                Ok(program) => program,
-                Err(e) => {
-                    failure = e;
-                    continue;
-                }
-            };
-            let mut gpu = Self {
-                context,
-                gl,
-                program,
-                sky_program: 0,
-                stars_program: 0,
-                rings_program: 0,
-                scale_program: 0,
-                sky_map: 0,
-                sky_framebuffer: 0,
-                sky_output: 0,
-                sky_dimensions: (0, 0),
-                stars_buffer: 0,
-                stars_count: 0,
-                framebuffer: 0,
-                output: 0,
-                dimensions: (0, 0),
-                maps: Vec::new(),
-                night: 0,
-                night_first: 0,
-                rings: 0,
-            };
-            unsafe {
-                gpu.gl.GenFramebuffers(1, &mut gpu.framebuffer);
-                gpu.gl.GenTextures(1, &mut gpu.output);
-            }
-            eprintln!("outpost solar: {renderer}");
-            return Ok(gpu);
         }
         Err(failure)
+    }
+
+    fn from_display(display: EGLDisplay) -> Result<Self, String> {
+        let context = EGLContext::new(&display).map_err(|e| e.to_string())?;
+        unsafe { context.make_current() }.map_err(|e| e.to_string())?;
+        let gl = gl::Gles2::load_with(|s| unsafe { egl::get_proc_address(s) });
+        let name = unsafe { gl.GetString(gl::RENDERER) };
+        if name.is_null() {
+            return Err("GPU context unavailable".into());
+        }
+        let renderer = unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy();
+        let mut major = 0;
+        unsafe {
+            gl.GetIntegerv(gl::MAJOR_VERSION, &mut major);
+        }
+        if major < 3 {
+            return Err("OpenGL ES 3 required".into());
+        }
+        if ["llvmpipe", "softpipe", "software", "swrast"]
+            .iter()
+            .any(|s| renderer.to_lowercase().contains(s))
+        {
+            return Err("software GL device".into());
+        }
+        let program = unsafe { compile(&gl, VERTEX, FRAGMENT) }?;
+        let mut gpu = Self {
+            context,
+            gl,
+            program,
+            sky_program: 0,
+            stars_program: 0,
+            rings_program: 0,
+            scale_program: 0,
+            sky_map: 0,
+            sky_framebuffer: 0,
+            sky_output: 0,
+            sky_dimensions: (0, 0),
+            stars_buffer: 0,
+            stars_count: 0,
+            framebuffer: 0,
+            output: 0,
+            dimensions: (0, 0),
+            maps: Vec::new(),
+            night: 0,
+            night_first: 0,
+            rings: 0,
+        };
+        unsafe {
+            gpu.gl.GenFramebuffers(1, &mut gpu.framebuffer);
+            gpu.gl.GenTextures(1, &mut gpu.output);
+        }
+        eprintln!("outpost solar: {renderer}");
+        Ok(gpu)
     }
     fn location(&self, name: &str) -> i32 {
         location(&self.gl, self.program, name)
