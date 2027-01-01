@@ -95,3 +95,54 @@ fn missing_value_and_info_do_not_create_or_migrate_configuration() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn obsolete_flags_are_rejected_and_help_advertises_override() {
+    let dir = std::env::temp_dir().join(format!("outpost-cli-flags-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for flag in ["--lock", "--system"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_outpost"))
+            .env("XDG_CONFIG_HOME", &dir)
+            .args(["config", flag, "info", "overview.settings.clock_format"])
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "obsolete flag {flag} was accepted"
+        );
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("usage: outpost config [--override]"),
+            "{error}"
+        );
+        assert!(!dir.join("outpost/config.toml").exists());
+    }
+    if !rustix::process::geteuid().is_root() {
+        for args in [
+            vec![
+                "config",
+                "--override",
+                "set",
+                "overview.settings.clock_format",
+                "12-hour",
+            ],
+            vec![
+                "config",
+                "set",
+                "--override",
+                "overview.settings.clock_format",
+                "12-hour",
+            ],
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_outpost"))
+                .env("XDG_CONFIG_HOME", &dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("--override requires root"));
+            assert!(!dir.join("outpost/config.toml").exists());
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
