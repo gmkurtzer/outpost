@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import shlex
+import time
 import uuid
 
 
@@ -48,16 +49,25 @@ class WorkspaceChecks:
         self.type(destination)
         self.set_creation_switch('Allow writing', writable)
 
-    def run_workspace_probe(self, token):
-        descendants = self.launch_editor('2')
-        state = self.state()
-        editor = next(pid for pid in descendants if state['processes'].get(pid, {}).get('name') == 'outpost-editor')
+    def go_to_workspace(self, workspace):
+        self.overview()
+        self.click({'1': 320, '2': 934}[workspace], 400)  # Card of one of two Workspaces.
+        self.wait(lambda: 'view=workspace-' + workspace in self.state()['metrics'], 'Workspace ' + workspace)
+        time.sleep(.7)  # Complete the production Workspace transition.
+
+    def open_terminal(self):
         self.click(74, 766)
         frame = 'Outpost Shell Workspace 2'
         self.keyboard_focus(frame, 'Terminal')
         self.key('ret')
         self.wait(lambda: 'ptyxis' in self.state()['windows'].get('outpost-windows-v2-2', '').lower(),
                   'Workspace Terminal window')
+
+    def run_workspace_probe(self, token):
+        descendants = self.launch_editor('2')
+        state = self.state()
+        editor = next(pid for pid in descendants if state['processes'].get(pid, {}).get('name') == 'outpost-editor')
+        self.open_terminal()
         self.type('python3 /mnt/outpost-fixture/probe.py')
         self.key('ret')
         path = '/proc/' + editor + '/root/tmp/outpost-probe-' + token + '.json'
@@ -163,6 +173,39 @@ class WorkspaceChecks:
                 self.guest('kill ' + server_pid)
             for path in config['devices'].values():
                 self.guest('sudo rm -f ' + path)
+
+    def camera_question_journey(self, report):
+        baseline = self.workspace_baseline()
+        self.overview()
+        self.new_workspace('Host Access')
+        self.press('New Workspace', 'Create Workspace')
+        self.wait(lambda: self.running(self.state()).get('2'), 'second Host Access Workspace')
+        descendants = self.launch_editor('2')
+        directory = self.guest('mktemp -d /home/outpost/gui-camera.XXXXXX').strip()
+        source = Path(__file__).resolve().parents[2] / 'tests/fixtures/workspace/ask_camera.py'
+        self.fixture_write(directory + '/ask.py', source.read_text())
+        windows = lambda: {key: len(self.state()['windows'].get('outpost-windows-v2-' + key, '').splitlines())
+                           for key in ('1', '2')}
+        answer = lambda: self.guest(f'cat {directory}/answer 2>/dev/null || true').strip()
+        # Asked by a program of Workspace 2 while Workspace 1 is in front.
+        self.open_terminal()
+        self.type(f'python3 {directory}/ask.py {directory}/answer 8')
+        self.key('ret')
+        before = windows()
+        self.go_to_workspace('1')
+        assert windows() == before, 'camera question came before the change of Workspace'
+        self.wait(lambda: windows() != before, 'camera question')
+        assert windows() == {'1': before['1'], '2': before['2'] + 1}, 'camera question left its Workspace'
+        self.key('esc')
+        time.sleep(1)
+        assert answer() == '', 'the camera question took a key from another Workspace'
+        self.go_to_workspace('2')
+        self.capture('camera-question')
+        self.click(860, 475)  # The question. The keyboard follows the pointer.
+        self.key('esc')
+        assert self.wait(answer, 'camera answer') != '0', 'Escape allowed the camera'
+        self.close_workspace('2', descendants, baseline)
+        report['checks'].append('camera question stayed in the Workspace of its program')
 
     def mount_failure_journey(self, report):
         source, config = self.volume_fixture()

@@ -4355,6 +4355,7 @@ mod headless;
 mod idle;
 mod idle_integration;
 mod native_shell;
+mod portal_dialogs;
 mod runtime_owner;
 mod workspace_creation;
 use native_shell::NativeShell;
@@ -4376,6 +4377,8 @@ struct State {
     screensaver_preview: Option<ScreensaverPreview>,
     legacy_lock_idle_seconds: Option<u32>,
     lock_client: Option<ClientId>,
+    host_portal_client: Option<ClientId>,
+    portal_dialogs: portal_dialogs::PortalDialogs,
     display_handle: DisplayHandle,
     wayland_display: OsString,
     compositor_state: CompositorState,
@@ -6160,7 +6163,10 @@ impl State {
         let timeout = loop_wait(asleep, || self.render_timeout_base());
         if screensaver_worker::pending() && !asleep {
             timeout.min(Duration::from_millis(2))
-        } else if self.hardware_keys.pending() || self.held_hardware_keys.repeating() {
+        } else if self.hardware_keys.pending()
+            || self.held_hardware_keys.repeating()
+            || self.portal_dialogs.pending()
+        {
             timeout.min(Duration::from_millis(16))
         } else {
             timeout
@@ -6447,8 +6453,25 @@ impl State {
             .map(|record| record.role)
     }
 
+    /// Open each portal dialog in the Workspace of the program that asked.
+    fn advance_portal_dialogs(&mut self) {
+        while let Some((surface, processes)) = self.portal_dialogs.poll() {
+            let workspaces = processes
+                .iter()
+                .map(|process| self.workspace_for_process(*process))
+                .collect::<Vec<_>>();
+            let Some(record_index) = self.surfaces.iter().position(|record| {
+                record.surface == surface && record.role == SurfaceRole::Pending
+            }) else {
+                continue;
+            };
+            self.map_client_window(record_index, only_workspace(&workspaces));
+        }
+    }
+
     fn remove_toplevel_surface(&mut self, surface: &WlSurface) {
         self.cancel_touch_surface(surface);
+        self.portal_dialogs.remove(surface);
         let Some(index) = self
             .surfaces
             .iter()
@@ -6918,6 +6941,17 @@ impl State {
             return;
         }
 
+        if self.host_portal_client.as_ref() == Some(&self.surfaces[record_index].client) {
+            self.portal_dialogs.add(surface.wl_surface());
+            return;
+        }
+        self.map_client_window(record_index, None);
+    }
+
+    /// Map an application window, in `workspace` when the caller knows better
+    /// than the client's own Workspace.
+    fn map_client_window(&mut self, record_index: usize, workspace: Option<usize>) {
+        let surface = self.surfaces[record_index].toplevel.clone();
         let client = self.surfaces[record_index].client.clone();
         let client_counts = (0..self.workspace_models.len())
             .map(|index| {
@@ -6929,7 +6963,7 @@ impl State {
                     .count()
             })
             .collect::<Vec<_>>();
-        let existing_workspace = self.client_workspaces.get(&client).copied();
+        let existing_workspace = workspace.or_else(|| self.client_workspaces.get(&client).copied());
         let workspace =
             choose_client_workspace(existing_workspace, &client_counts, &self.workspace_active)
                 .expect("Outpost has a Workspace");
@@ -6994,7 +7028,12 @@ impl State {
             target,
         );
         self.configure_workspace(workspace);
-        if let Some(keyboard) = self.seat.get_keyboard() {
+        // The keys belong to the Workspace in front. A window in another one
+        // gets them when the person goes there and points at it.
+        if self.session_lock.is_none()
+            && self.view_mode == ViewMode::Workspace(workspace)
+            && let Some(keyboard) = self.seat.get_keyboard()
+        {
             keyboard.set_focus(
                 self,
                 Some(surface.wl_surface().clone()),
@@ -9222,9 +9261,24 @@ impl State {
         for (toplevel, _) in &clients {
             toplevel.send_close();
         }
+        // The host portal may have dialogs in other Workspaces, so it stays.
+        let portal_dialogs = self
+            .surfaces
+            .iter()
+            .filter(|record| {
+                record.workspace == workspace
+                    && matches!(record.role, SurfaceRole::Client(_) | SurfaceRole::Modal(_))
+                    && self.host_portal_client.as_ref() == Some(&record.client)
+            })
+            .map(|record| record.surface.clone())
+            .collect::<Vec<_>>();
+        for dialog in portal_dialogs {
+            self.remove_toplevel_surface(&dialog);
+        }
         let client_ids = clients
             .into_iter()
             .map(|(_, client)| client)
+            .filter(|client| self.host_portal_client.as_ref() != Some(client))
             .collect::<Vec<_>>();
         self.remove_client_surfaces(&client_ids);
         self.client_workspaces
@@ -11505,6 +11559,15 @@ fn parse_permission_request_id(value: &str) -> Result<u64, String> {
         .ok_or_else(|| "That permission request identifier is invalid.".to_owned())
 }
 
+/// The Workspace that all of them name. `None` stands for a program in none.
+fn only_workspace(workspaces: &[Option<usize>]) -> Option<usize> {
+    let first = (*workspaces.first()?)?;
+    workspaces
+        .iter()
+        .all(|other| *other == Some(first))
+        .then_some(first)
+}
+
 fn choose_client_workspace(
     existing: Option<usize>,
     client_counts: &[usize],
@@ -12738,6 +12801,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         state.output_dirty = true;
                         state.full_output_damage = true;
                     }
+                    if state.workspace_supervisors[workspace]
+                        .as_mut()
+                        .is_some_and(|supervisor| supervisor.host_portal() == Some(pid))
+                    {
+                        state.host_portal_client = Some(client.id());
+                    }
                     state.client_workspaces.insert(client.id(), workspace);
                     tracing::info!(
                         workspace = workspace + 1,
@@ -12933,6 +13002,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         screensaver_preview: None,
         legacy_lock_idle_seconds,
         lock_client: None,
+        host_portal_client: None,
+        portal_dialogs: portal_dialogs::PortalDialogs::default(),
         display_handle,
         wayland_display: socket_name.clone(),
         compositor_state,
@@ -13118,6 +13189,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.keep_power_key_inhibitor(Instant::now());
         state.reload_machine_policy_if_needed(Instant::now());
         state.advance_hardware_keys();
+        state.advance_portal_dialogs();
         state.advance_wheel_animation();
         state.begin_pending_clipboard_capture();
         state.finish_clipboard_captures();
@@ -21219,6 +21291,16 @@ mod tests {
             clipped.geometry(1.0.into()),
             floating_geometry.to_physical(1)
         );
+    }
+
+    #[test]
+    fn a_portal_dialog_needs_one_workspace_that_asked() {
+        assert_eq!(only_workspace(&[Some(1)]), Some(1));
+        assert_eq!(only_workspace(&[Some(1), Some(1)]), Some(1));
+        assert_eq!(only_workspace(&[Some(0), Some(1)]), None);
+        assert_eq!(only_workspace(&[None, Some(1)]), None);
+        assert_eq!(only_workspace(&[Some(1), None]), None);
+        assert_eq!(only_workspace(&[]), None);
     }
 
     #[test]

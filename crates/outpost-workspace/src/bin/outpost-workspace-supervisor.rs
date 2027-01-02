@@ -57,7 +57,12 @@ impl HostPortal {
         true
     }
 
-    fn start(&mut self, display: Option<&OsStr>, children: &mut Vec<Child>) {
+    fn start(
+        &mut self,
+        display: Option<&OsStr>,
+        children: &mut Vec<Child>,
+        channel: &SupervisorChannel,
+    ) {
         let Some(display) = display.filter(|d| !d.is_empty()) else {
             return;
         };
@@ -67,6 +72,8 @@ impl HostPortal {
         match host_portal_command(display).and_then(|mut cmd| cmd.spawn()) {
             Ok(child) => {
                 self.pid = Some(child.id());
+                // Without this record the dialogs open in this Workspace.
+                let _ = channel.send_host_portal(Some(child.id()));
                 children.push(child);
             }
             // A failed exec generates no child exit event. Schedule a retry
@@ -176,7 +183,9 @@ fn run(readiness: &mut Option<UnixStream>) -> Result<(), Box<dyn std::error::Err
         }
         if host_portal.pid.is_some_and(|pid| reaped.contains(&pid)) {
             host_portal.pid = None;
-            host_portal.start(wayland_display.as_deref(), &mut children);
+            // Another program can get this process number.
+            let _ = channel.send_host_portal(None);
+            host_portal.start(wayland_display.as_deref(), &mut children, &channel);
         }
         if host_browser_instance.is_some_and(|pid| reaped.contains(&pid)) {
             host_browser_instance = None;
@@ -188,7 +197,7 @@ fn run(readiness: &mut Option<UnixStream>) -> Result<(), Box<dyn std::error::Err
             host_portal.retry_at,
         )? {
             SupervisorEvent::RetryPortal => {
-                host_portal.start(wayland_display.as_deref(), &mut children);
+                host_portal.start(wayland_display.as_deref(), &mut children, &channel);
                 continue;
             }
             SupervisorEvent::ChildExited => {
@@ -214,7 +223,7 @@ fn run(readiness: &mut Option<UnixStream>) -> Result<(), Box<dyn std::error::Err
         match received.request {
             SupervisorRequest::StartHostPortal => {
                 if portal_pids.is_empty() && outpost_workspace::portals::uses_host_portal(&policy) {
-                    host_portal.start(wayland_display.as_deref(), &mut children);
+                    host_portal.start(wayland_display.as_deref(), &mut children, &channel);
                 }
             }
             SupervisorRequest::Shutdown => {

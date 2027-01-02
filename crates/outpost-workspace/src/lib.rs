@@ -602,6 +602,40 @@ impl SupervisorChannel {
         )
     }
 
+    /// Tells the compositor which GTK portal the supervisor started, or that it
+    /// ended. Never waits.
+    pub fn send_host_portal(&self, pid: Option<u32>) -> io::Result<()> {
+        // No program has process number 0.
+        let record = pid.unwrap_or(0).to_ne_bytes();
+        // SAFETY: the pointer and the length describe the live record.
+        let sent = unsafe {
+            libc::send(
+                self.as_raw_fd(),
+                record.as_ptr().cast(),
+                record.len(),
+                libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+            )
+        };
+        if sent < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn receive_host_portal(&self) -> Option<u32> {
+        let mut record = [0_u8; 4];
+        // SAFETY: the pointer and the length describe the live, writable record.
+        let received = unsafe {
+            libc::recv(
+                self.as_raw_fd(),
+                record.as_mut_ptr().cast(),
+                record.len(),
+                libc::MSG_DONTWAIT,
+            )
+        };
+        (received == 4).then(|| u32::from_ne_bytes(record))
+    }
+
     pub fn receive(&self) -> Result<ReceivedRequest, ReceiveError> {
         receive_record(self.socket.as_raw_fd())
     }
@@ -630,6 +664,7 @@ pub fn flatpak_store() -> io::Result<std::path::PathBuf> {
 
 pub struct WorkspaceSupervisor {
     host_portal_requested: bool,
+    host_portal: Option<u32>,
     channel: SupervisorChannel,
     child: Child,
 }
@@ -637,6 +672,14 @@ pub struct WorkspaceSupervisor {
 impl WorkspaceSupervisor {
     pub fn host_portal_requested(&self) -> bool {
         self.host_portal_requested
+    }
+
+    /// The host portal that the supervisor started, as long as it runs.
+    pub fn host_portal(&mut self) -> Option<u32> {
+        while let Some(pid) = self.channel.receive_host_portal() {
+            self.host_portal = (pid != 0).then_some(pid);
+        }
+        self.host_portal
     }
 
     pub fn start_host_portal(&mut self) -> io::Result<()> {
@@ -714,6 +757,7 @@ impl WorkspaceSupervisor {
         Ok(Self {
             channel: parent,
             host_portal_requested: false,
+            host_portal: None,
             child,
         })
     }
@@ -1116,6 +1160,19 @@ mod tests {
             ),
             Err(ProtocolError::UnknownApplication)
         );
+    }
+
+    #[test]
+    fn host_portal_process_arrives_without_waiting() {
+        let (compositor, supervisor) = SupervisorChannel::pair().unwrap();
+        assert_eq!(compositor.receive_host_portal(), None);
+        supervisor.send_host_portal(Some(41)).unwrap();
+        supervisor.send_host_portal(None).unwrap();
+        assert_eq!(compositor.receive_host_portal(), Some(41));
+        assert_eq!(compositor.receive_host_portal(), Some(0));
+        assert_eq!(compositor.receive_host_portal(), None);
+        drop(supervisor);
+        assert_eq!(compositor.receive_host_portal(), None);
     }
 
     #[test]
