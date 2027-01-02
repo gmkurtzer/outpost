@@ -1224,6 +1224,13 @@ pub fn shell_stylesheet_for_accessibility(appearance: Appearance, high_contrast:
         .outpost-share-card {{ background: alpha({text}, 0.025); border: 1px solid alpha({muted}, 0.20); border-radius: 10px; padding: 12px; }}
         .outpost-share-card button.flat {{ min-width: 28px; min-height: 28px; padding: 2px; }}
         .outpost-setting-row.outpost-capability-row {{ min-height: 0; padding: 10px 12px; }}
+        window.filechooser headerbar, filechooser, filechooser placessidebar, filechooser list, filechooser list > row, filechooser listview, filechooser columnview, filechooser .view {{ background: {surface}; color: {text}; }}
+        window.filechooser headerbar {{ padding: 6px; border-color: alpha({muted}, 0.30); box-shadow: none; }}
+        window.filechooser headerbar button {{ min-height: 28px; padding: 4px 12px; }}
+        filechooser #pathbarbox {{ border-color: alpha({muted}, 0.30); }}
+        filechooser separator {{ background: alpha({muted}, 0.30); }}
+        filechooser columnview header button {{ min-height: 0; padding: 6px 8px; background: {surface}; border: none; border-radius: 0; color: {muted}; }}
+        filechooser row:selected {{ background: {selected}; color: {text}; }}
         .outpost-dialog-actions button {{ min-width: 72px; min-height: 34px; padding: 4px 16px; }}
         button.outpost-profile-tile {{ background: alpha({text}, 0.035); color: {text}; border: 2px solid alpha({muted}, 0.22); border-radius: 12px; padding: 16px; box-shadow: none; }}
         button.outpost-profile-tile:hover {{ background: alpha({text}, 0.07); }}
@@ -2313,6 +2320,12 @@ mod tests {
         ] {
             assert!(light.contains(rule), "missing light rule {rule}");
         }
+        let dialog = light
+            .lines()
+            .find(|line| line.contains("window.filechooser headerbar, filechooser,"))
+            .expect("the file dialog has rules");
+        let colors = palette(Theme::default(), Accent::default(), Appearance::Light);
+        assert!(dialog.contains(&format!("color: {}", colors.text.css())));
         let customized = shell_stylesheet_for_customization(
             Appearance::Light,
             false,

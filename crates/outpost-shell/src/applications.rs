@@ -1071,20 +1071,16 @@ impl State {
             filter.add_pattern("*.flatpakrepo");
             chooser.add_filter(&filter);
             let st = s.clone();
-            chooser.connect_response(move |c, response| {
-                if response == gtk::ResponseType::Accept
-                    && let Some(path) = c.file().and_then(|f| f.path())
-                    && let (Some(name), Some(path)) =
-                        (path.file_stem().and_then(|s| s.to_str()), path.to_str())
+            crate::ui::choose_file(chooser, move |path| {
+                if let (Some(name), Some(path)) =
+                    (path.file_stem().and_then(|s| s.to_str()), path.to_str())
                 {
                     st.transact(
                         vec!["add-source".into(), st.scope(), name.into(), path.into()],
                         "Add software source",
                     );
                 }
-                c.destroy();
             });
-            chooser.show();
         });
         actions.append(&add);
         self.content.append(&actions);

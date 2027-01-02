@@ -49,6 +49,7 @@ checked_test panel_tests::rail_buttons_open_and_switch_popovers --ignored --noca
 checked_test panel_tests::escape_in_a_search_field_closes_its_panel --ignored --nocapture
 checked_test panel_tests::escape_closes_a_panel_without_keyboard_focus
 checked_test panel_tests::enter_in_search_opens_the_first_result --ignored --nocapture
+checked_test panel_tests::a_file_dialog_stays_until_it_is_answered
 checked_test panel_tests::panel_search_fields_take_focus_and_select_the_previous_query --ignored --nocapture
 checked_test panel_tests::hot_corner_controls_follow_screen_positions --ignored --nocapture
 checked_test panel_tests::global_panel_refits_when_logical_output_changes --ignored --nocapture

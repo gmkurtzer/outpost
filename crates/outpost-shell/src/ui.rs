@@ -6,7 +6,7 @@ use outpost_tokens::{
     CONTROL_TARGET, PANEL_HEIGHT, PANEL_OUTPUT_PERCENT, PANEL_WIDTH, STATUS_CLUSTER_SPACING,
     STATUS_CONTROL_TARGET, STATUS_ICON_SIZE,
 };
-use std::{rc::Rc, time::Duration};
+use std::{path::PathBuf, rc::Rc, time::Duration};
 
 #[derive(Clone)]
 pub struct PanelButton {
@@ -484,6 +484,23 @@ pub fn small_panel(title: &str, detail: &str) -> GtkBox {
     }
     content.append(&header);
     content
+}
+
+/// Shows a file dialog in the folder `start` and passes on the chosen file. GTK closes
+/// a native dialog that nobody holds, so the future holds it until the answer comes.
+pub fn choose_file(chooser: gtk::FileChooserNative, chosen: impl FnOnce(PathBuf) + 'static) {
+    // Without a folder GTK opens the list of recent files, which can be empty.
+    let home = gtk::gio::File::for_path(gtk::glib::home_dir());
+    let _ = chooser.set_current_folder(Some(&home));
+    gtk::glib::spawn_future_local(async move {
+        let response = chooser.run_future().await;
+        if response == gtk::ResponseType::Accept
+            && let Some(path) = chooser.file().and_then(|file| file.path())
+        {
+            chosen(path);
+        }
+        chooser.destroy();
+    });
 }
 
 pub fn search_field(placeholder: &str) -> SearchEntry {

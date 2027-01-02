@@ -292,15 +292,9 @@ pub fn present_requested(app: &Application) {
                 Some("Cancel"),
             );
             let target = target.clone();
-            chooser.connect_response(move |chooser, response| {
-                if response == gtk::ResponseType::Accept
-                    && let Some(path) = chooser.file().and_then(|file| file.path())
-                {
-                    target.set_text(&path.to_string_lossy());
-                }
-                chooser.destroy();
+            ui::choose_file(chooser, move |path| {
+                target.set_text(&path.to_string_lossy());
             });
-            chooser.show();
         });
         labeled(&row, "Inside the Workspace", &destination);
         let writable = Switch::new();

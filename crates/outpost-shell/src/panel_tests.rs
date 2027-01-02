@@ -599,6 +599,44 @@ fn escape_closes_a_panel_without_keyboard_focus() {
 
 #[test]
 #[ignore = "requires isolated native GTK display"]
+fn a_file_dialog_stays_until_it_is_answered() {
+    gtk::init().unwrap();
+    let window = show(&GtkBox::new(Orientation::Vertical, 0));
+    let dialogs = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|window| window.downcast::<gtk::FileChooserDialog>().ok())
+            .filter(|dialog| dialog.is_mapped())
+            .collect::<Vec<_>>()
+    };
+    let chosen = Rc::new(std::cell::RefCell::new(None));
+    for (answer, expected) in [
+        (gtk::ResponseType::Cancel, None),
+        (gtk::ResponseType::Accept, Some(gtk::glib::home_dir())),
+    ] {
+        let chooser = gtk::FileChooserNative::new(
+            Some("Choose a folder"),
+            Some(&window),
+            gtk::FileChooserAction::SelectFolder,
+            Some("Select"),
+            Some("Cancel"),
+        );
+        let result = chosen.clone();
+        ui::choose_file(chooser, move |path| *result.borrow_mut() = Some(path));
+        std::thread::sleep(Duration::from_millis(300));
+        settle();
+        let open = dialogs();
+        assert_eq!(open.len(), 1);
+        open[0].response(answer);
+        settle();
+        assert!(dialogs().is_empty());
+        assert_eq!(*chosen.borrow(), expected);
+    }
+    window.close();
+}
+
+#[test]
+#[ignore = "requires isolated native GTK display"]
 fn applications_use_equal_full_width_tiles_and_reset_favorites() {
     gtk::init().unwrap();
     let control = || {
