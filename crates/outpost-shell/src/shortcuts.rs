@@ -50,7 +50,7 @@ pub fn editor() -> GtkBox {
     feedback.set_halign(Align::Start);
     feedback.add_css_class("outpost-setting-detail");
     page.append(&feedback);
-    let saved = Shortcuts::parse(&fs::read_to_string(preferences_path()).unwrap_or_default());
+    let saved = Shortcuts::parse(&read_preferences().unwrap_or_default());
     let active = Rc::new(Cell::new(None::<(Action, std::time::Instant)>));
     for (index, action) in Action::ALL.into_iter().enumerate() {
         let row = index as i32 + 1;
@@ -72,6 +72,11 @@ pub fn editor() -> GtkBox {
         );
         restore.set_sensitive(current.get() != action.default_binding());
         table.attach(&restore, 2, row, 1, 1);
+        if managed_command(&format!("v1 shortcut {} none", action.id())) {
+            record.set_sensitive(false);
+            restore.set_sensitive(false);
+            record.set_tooltip_text(Some("Managed by your administrator"));
+        }
         record.connect_clicked({
             let active = active.clone();
             let feedback = feedback.clone();

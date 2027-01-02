@@ -51,5 +51,8 @@ printf '%s\n' version=1 workspace-count=1 zoom-percent=100 zoom-output=1280x800 
     > /home/outpost/.config/outpost/preferences.conf
 chown outpost:outpost /home/outpost/.config/outpost/preferences.conf
 chmod 0600 /home/outpost/.config/outpost/preferences.conf
+# Each owned test run exercises migration from this deterministic legacy fixture.
+rm -f /home/outpost/.config/outpost/config.toml
+sudo -H -u outpost outpost config migrate
 systemctl start outpost-login-manager.service
 python3 "$root/tools/gui/local_session.py" --owner "$owner" --artifacts "$artifacts" "$@"

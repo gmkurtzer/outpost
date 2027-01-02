@@ -690,6 +690,7 @@ prepare_verification_workspaces() {
         printf "%s\n" "version=1" "workspace-count=2" "natural-scroll='"$qemu_natural_scroll"'" \
             > /home/outpost/.config/outpost/preferences.conf
         chmod 0600 /home/outpost/.config/outpost/preferences.conf
+        rm -f /home/outpost/.config/outpost/config.toml
     '
 }
 
@@ -1513,7 +1514,8 @@ run_test() {
             printf "%s\n" version=1 workspace-count=1 zoom-percent=100 zoom-output=1280x800 \
                 reduced-motion=enabled workspace.1.profile=host-access workspace.1.root=blocked \
                 > /home/outpost/.config/outpost/preferences.conf;
-            chmod 0600 /home/outpost/.config/outpost/preferences.conf'
+            chmod 0600 /home/outpost/.config/outpost/preferences.conf;
+            rm -f /home/outpost/.config/outpost/config.toml'
     fi
     say 'starting Outpost Login Manager'
     ssh_guest 'sudo systemctl start graphical.target'

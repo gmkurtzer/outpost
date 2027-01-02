@@ -42,6 +42,21 @@ pub(super) fn rotation(tile: displays::Tile) -> u16 {
 }
 
 fn read_layout(file: &Path) -> Option<(bool, Vec<Screen>)> {
+    if file == path() {
+        let config = outpost_platform::config::read(&preferences_path(), false).ok()?;
+        let effective = config.effective(&outpost_platform::config::system().ok()?);
+        if let Some(value) = effective.values.get("overview.settings.displays") {
+            let screens = outpost_platform::config::display_screens(value).ok()?;
+            return (!screens.is_empty()).then_some((true, screens));
+        }
+        if config
+            .state
+            .iter()
+            .any(|s| s == "display-layout-migrated=yes")
+        {
+            return None;
+        }
+    }
     use std::os::unix::fs::OpenOptionsExt;
     const LIMIT: u64 = 16 * 1024;
     let input = fs::OpenOptions::new()
@@ -66,6 +81,24 @@ fn read_layout(file: &Path) -> Option<(bool, Vec<Screen>)> {
 }
 
 fn save_layout(file: &Path, screens: &[Screen]) -> io::Result<()> {
+    if file == path() {
+        if outpost_platform::config::system()?
+            .values
+            .contains_key("overview.settings.displays")
+        {
+            return Ok(());
+        }
+        return outpost_platform::config::edit(&preferences_path(), false, |doc| {
+            doc.values.insert(
+                "overview.settings.displays".into(),
+                outpost_platform::config::display_value(screens),
+            );
+            if !doc.state.iter().any(|s| s == "display-layout-migrated=yes") {
+                doc.state.push("display-layout-migrated=yes".into());
+            }
+            Ok(())
+        });
+    }
     let contents = format!(
         "scale-version=2\n{}",
         screens

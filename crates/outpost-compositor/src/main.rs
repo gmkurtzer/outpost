@@ -835,6 +835,7 @@ fn bounded_wheel_distance(current: f64, added: f64) -> f64 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Preferences {
+    persisted: outpost_platform::config::Baseline,
     idle: outpost_platform::idle::Settings,
     shortcuts: Shortcuts,
     appearance: AppearanceMode,
@@ -878,6 +879,7 @@ struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            persisted: outpost_platform::config::Baseline::default(),
             idle: outpost_platform::idle::Settings::default(),
             shortcuts: Shortcuts::default(),
             appearance: AppearanceMode::Dark,
@@ -1177,6 +1179,7 @@ impl Preferences {
         if !preferences.active_workspaces.iter().any(|active| *active) {
             preferences.active_workspaces[0] = true;
         }
+        *preferences.persisted.0.borrow_mut() = preferences.serialize();
         preferences
     }
 
@@ -1574,6 +1577,18 @@ impl Preferences {
         }
     }
 
+    fn parse_config(contents: &str) -> io::Result<Self> {
+        for line in contents.lines() {
+            if let Some((key, value)) = line.split_once('=')
+                && (key == "overview-background" || key == "background" || key.ends_with(".background"))
+                && !valid_background_selection(value.trim())
+            {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Configured background is not available"));
+            }
+        }
+        Ok(Self::parse(contents))
+    }
+
     fn load(path: &Path) -> io::Result<Self> {
         let initial = env::var("OUTPOST_INITIAL_OVERVIEW_BACKGROUND")
             .ok()
@@ -1583,6 +1598,26 @@ impl Preferences {
     }
 
     fn load_with_initial_background(path: &Path, initial: Option<String>) -> io::Result<Self> {
+        if path.extension().is_some_and(|ext| ext == "toml") {
+            outpost_platform::config::migrate_user(path)?;
+            if path.exists() {
+                return Self::parse_config(&outpost_platform::config::effective_legacy(path)?);
+            }
+            let mut fresh = Self::fresh(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos() as u64,
+            );
+            if let Some(background) = initial {
+                fresh.overview_background = background;
+            }
+            outpost_platform::config::edit(path, false, |doc| {
+                *doc = outpost_platform::config::Document::from_legacy(&fresh.serialize());
+                Ok(())
+            })?;
+            return Self::parse_config(&outpost_platform::config::effective_legacy(path)?);
+        }
         match std::fs::read_to_string(path) {
             Ok(contents) => Ok(Self::parse(&contents)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -1601,6 +1636,12 @@ impl Preferences {
     }
 
     fn save(&self, path: &Path) -> io::Result<()> {
+        if path.extension().is_some_and(|ext| ext == "toml") {
+            let current = self.serialize();
+            outpost_platform::config::save_legacy(path, &self.persisted.0.borrow(), &current)?;
+            *self.persisted.0.borrow_mut() = current;
+            return Ok(());
+        }
         let Some(directory) = path.parent() else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1615,11 +1656,7 @@ impl Preferences {
 }
 
 fn preferences_path() -> PathBuf {
-    if let Some(config_home) = std::env::var_os("XDG_CONFIG_HOME") {
-        return PathBuf::from(config_home).join("outpost/preferences.conf");
-    }
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/home/outpost".into()))
-        .join(".config/outpost/preferences.conf")
+    outpost_platform::config::user_path()
 }
 
 fn clipboard_cache_path() -> PathBuf {
@@ -5124,11 +5161,85 @@ impl State {
             .map_err(io::Error::other)
     }
 
+    fn reload_configuration(&mut self) -> Result<(), String> {
+        use outpost_platform::config::{self, Document};
+        let user = config::read(&self.preferences_path, false).map_err(|e| e.to_string())?;
+        let system = config::system().map_err(|e| e.to_string())?;
+        let mut effective = user.effective(&system);
+        // Runtime state belongs to the running model, never to a CLI preference edit.
+        effective.state = Document::from_legacy(&self.preferences.serialize()).state;
+        effective.validate_combination().map_err(|e| e.to_string())?;
+        let candidate = Preferences::parse_config(&effective.legacy()).map_err(|e| e.to_string())?;
+        if candidate == self.preferences {
+            return Ok(());
+        }
+        let previous = self.preferences.clone();
+        // Parsed settings are one coherent snapshot. No persistence of enforced values.
+        self.preferences = candidate;
+        publish_desktop_settings(
+            self.preferences.appearance,
+            self.preferences.application_scale_percent,
+            self.preferences.theme,
+            self.preferences.accent,
+        )
+        .map_err(|e| e.to_string())?;
+        publish_accessibility_settings(
+            self.preferences.reduced_motion,
+            self.preferences.high_contrast,
+        )
+        .map_err(|e| e.to_string())?;
+        if previous.natural_scroll != self.preferences.natural_scroll {
+            self.apply_natural_scroll_to_devices();
+        }
+        if previous.idle != self.preferences.idle {
+            self.idle_runtime.corners = idle::Corners::default();
+        }
+        if previous.overview_background != self.preferences.overview_background {
+            self.apply_overview_background(&self.preferences.overview_background.clone())?;
+        }
+        for index in 0..self.workspace_models.len() {
+            if previous.workspace_backgrounds[index]
+                != self.preferences.workspace_backgrounds[index]
+            {
+                self.apply_workspace_background(
+                    index,
+                    &self.preferences.workspace_backgrounds[index].clone(),
+                )?;
+            }
+            if previous.appearance_for(index) != self.preferences.appearance_for(index) {
+                self.apply_workspace_appearance(index)?;
+            }
+            if previous.workspace_rails[index] != self.preferences.workspace_rails[index] {
+                self.apply_workspace_rail(index, self.preferences.workspace_rails[index]);
+            }
+            if previous.layouts[index] != self.preferences.layouts[index]
+                || previous.focus[index] != self.preferences.focus[index]
+                || previous.placements[index] != self.preferences.placements[index]
+            {
+                self.workspace_models[index].set_layout_mode(self.preferences.layouts[index]);
+                self.workspace_models[index].set_focus_policy(self.preferences.focus[index]);
+                self.workspace_models[index].set_new_window_placement(self.preferences.placements[index]);
+                self.configure_workspace(index);
+                self.damage_workspace(index, true);
+            }
+        }
+        self.rebuild_notification_toasts()
+            .map_err(|e| e.to_string())?;
+        self.full_output_damage = true;
+        self.output_dirty = true;
+        Ok(())
+    }
+
     fn reload_machine_policy_if_needed(&mut self, now: Instant) {
         if now.duration_since(self.last_machine_policy_check) < Duration::from_secs(1) {
             return;
         }
         self.last_machine_policy_check = now;
+        let previous = self.preferences.clone();
+        if let Err(error) = self.reload_configuration() {
+            self.preferences = previous;
+            tracing::error!(%error, "configuration reload failed; retaining previous model and retrying");
+        }
         let (candidate, present) =
             match load_optional_machine_policy(Path::new(MACHINE_POLICY_PATH), 0) {
                 Ok(policy) => policy,
@@ -7104,6 +7215,13 @@ impl State {
         requesting_workspace: Option<usize>,
     ) -> Result<(), String> {
         let words = command.split_whitespace().collect::<Vec<_>>();
+        for key in outpost_platform::config::command_keys(&words, requesting_workspace) {
+            let system = outpost_platform::config::system()
+                .map_err(|e| format!("Cannot validate administrator configuration: {e}"))?;
+            if system.values.contains_key(&key) {
+                return Err(format!("{key} is managed by your administrator."));
+            }
+        }
         if let Some(capability) = shell_command_capability(&words) {
             if !self.machine_policy.capability_allowed(capability) {
                 return Err(format!(
@@ -17898,9 +18016,9 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(wallpaper.data().unwrap().as_ref(), original.as_slice());
+        assert_eq!(&*wallpaper.data().unwrap(), original.as_slice());
         let mut alternate = create_overview_wallpaper(size, "aurora-fold").unwrap();
-        assert_ne!(alternate.data().unwrap().as_ref(), original.as_slice());
+        assert_ne!(&*alternate.data().unwrap(), original.as_slice());
     }
 
     #[test]
@@ -18644,8 +18762,42 @@ mod tests {
     }
 
     #[test]
+    fn typed_configuration_rejects_unavailable_background_before_applying() {
+        assert!(Preferences::parse_config("version=1\noverview-background=missing-artwork\n").is_err());
+        assert!(Preferences::parse_config("version=1\nworkspace.1.background=missing-artwork\n").is_err());
+        assert!(Preferences::parse_config("version=1\noverview-background=aurora-fold\n").is_ok());
+    }
+
+    #[test]
+    fn unified_configuration_migrates_every_persisted_preference() {
+        use outpost_platform::config::Document;
+        let original = Preferences::parse(
+            "version=1\nappearance=light\nworkspace-count=2\nworkspace.2.rail-edge=left\nworkspace.2.root=allowed\nworkspace.2.name=576f726b\nshortcut.launch-terminal=none\n",
+        );
+        let migrated = Document::from_legacy(&original.serialize());
+        let decoded = Document::parse(&migrated.encode().unwrap(), false).unwrap();
+        assert_eq!(
+            Preferences::parse(&decoded.legacy()).serialize(),
+            original.serialize()
+        );
+        let system = Document::parse(
+            "schema_version=1\n[overview.settings]\nhigh_contrast=true\nscroll_speed='slow'\n",
+            true,
+        )
+        .unwrap();
+        let effective = Preferences::parse(&decoded.effective(&system).legacy());
+        assert!(effective.high_contrast);
+        assert_eq!(effective.scroll_speed, ScrollSpeed::Slow);
+        assert_eq!(
+            Preferences::parse(&decoded.effective(&Document::default()).legacy()).serialize(),
+            original.serialize()
+        );
+    }
+
+    #[test]
     fn preferences_round_trip_all_supported_settings() {
         let preferences = Preferences {
+            persisted: Default::default(),
             idle: outpost_platform::idle::Settings::default(),
             shortcuts: Shortcuts::parse("shortcut.mute=6d:8\nshortcut.settings=73:10\n"),
             appearance: AppearanceMode::Light,
@@ -18744,6 +18896,9 @@ mod tests {
             zoom_output: Some((3840, 2160)),
         };
         assert_eq!(Preferences::parse(&preferences.serialize()), preferences);
+        let doc = outpost_platform::config::Document::from_legacy(&preferences.serialize());
+        assert_eq!(Preferences::parse(&doc.legacy()), preferences);
+        outpost_platform::config::Document::parse(&doc.encode().unwrap(), false).unwrap();
     }
 
     #[test]

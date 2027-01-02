@@ -5,7 +5,7 @@
 on an explicitly provisioned disposable Linux machine, using Outpost memory
 output and normal input handlers. No QEMU or SSH is used by this driver.
 `OUTPOST_QEMU_NATIVE_TESTS=1 make qemu-session-test` remains optional Rocky RPM,
-SELinux and VM-display qualification. Both drivers discover the same 18 cases.
+SELinux and VM-display qualification. Both drivers discover the same feature and regression modules.
 The native component suite is a separate Actions job; it remains distinguishable
 from actual desktop input coverage.
 
@@ -32,6 +32,7 @@ active after it is published in GitHub; local validation is recorded separately.
 | Software changes | Offline real libflatpak fixture: declined consent leaves app absent; install/list/update/remove and commit identity |
 | Files | Real directory navigation and file listing, plus native GTK sorting, selection/scroll restoration and platform file-operation tests |
 | Settings | Real appearance change and persistence across logout/login; native GTK save/rejected save, page restoration, backgrounds, shortcuts, audio refresh and policy values |
+| Configuration CLI | Real OLM session: live CLI updates, root override, locked-write rejection, malformed reload retention and removal restoring the personal choice; native GTK managed rows and actual file-permission rejection; CLI flag rejection, root-only `--override`, `overrides.toml` ownership/mode, read-only value help, invalid-write preservation and sibling override retention |
 | Wi-Fi | Native GTK scan/list/connect/error journey against a deterministic service fixture |
 | Accessibility/layout | Native GTK compact, standard and HiDPI layouts; display-layout keep/revert; platform zoom/shortcut/policy tests |
 | Notifications, clipboard, search, power | All platform, shell and compositor default unit tests, plus real clipboard and Workspace-search journeys; native battery/volume indicators and running-window controls |

@@ -13,7 +13,7 @@ rpm -qpl "$binary_rpm" > "$work/files"
 if grep -q '^/usr/local/' "$work/files"; then
     echo 'RPM must not install files under /usr/local' >&2; exit 1
 fi
-for file in /usr/bin/outpost-flatpak /usr/bin/outpost-compositor /usr/bin/outpost-shell \
+for file in /usr/bin/outpost /usr/bin/outpost-flatpak /usr/bin/outpost-compositor /usr/bin/outpost-shell \
     /usr/bin/outpost-editor /usr/bin/outpost-minesweeper \
     /usr/bin/outpost-pinball /usr/bin/outpost-solitaire \
     /usr/sbin/outpost-login-manager /etc/pam.d/outpost \

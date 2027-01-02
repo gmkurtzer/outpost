@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod config;
 pub mod flatpak;
 pub mod idle;
 pub mod monitors;
@@ -559,6 +560,23 @@ const O_NOFOLLOW: i32 = 0x20_000;
 const O_NOFOLLOW: i32 = 0x100;
 
 pub fn load_machine_policy(path: &Path, trusted_uid: u32) -> io::Result<MachinePolicy> {
+    if path == Path::new("/etc/outpost/policy.conf") && trusted_uid == 0 {
+        let legacy = match load_legacy_machine_policy(path, trusted_uid) {
+            Ok(p) => p,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                config::system()?;
+                if !Path::new(config::SYSTEM).exists() {
+                    return Err(e);
+                }
+                MachinePolicy::default()
+            }
+            Err(e) => return Err(e),
+        };
+        return config::system()?.apply_policy(legacy);
+    }
+    load_legacy_machine_policy(path, trusted_uid)
+}
+fn load_legacy_machine_policy(path: &Path, trusted_uid: u32) -> io::Result<MachinePolicy> {
     let path_metadata = std::fs::symlink_metadata(path)?;
     if path_metadata.file_type().is_symlink() || !path_metadata.file_type().is_file() {
         return Err(io::Error::new(

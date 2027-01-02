@@ -196,7 +196,7 @@ pub fn screen_lock_page() -> GtkBox {
         "Screen Saver",
         "Choose an idle scene and when your session requires unlocking.",
     );
-    let saved = fs::read_to_string(preferences_path()).unwrap_or_default();
+    let saved = read_preferences().unwrap_or_default();
     let current = scoped_preference(&saved, 0, "screensaver").unwrap_or_else(|| {
         env::var("OUTPOST_SCREENSAVER").unwrap_or_else(|_| "orbit-garden".into())
     });
@@ -226,7 +226,9 @@ pub fn screen_lock_page() -> GtkBox {
         let button = ToggleButton::new();
         button.add_css_class("outpost-background-tile");
         button.set_active(pool.split(',').any(|value| value == id));
-        button.set_sensitive(allowed.split(',').any(|v| v == id));
+        button.set_sensitive(
+            allowed.split(',').any(|v| v == id) && !managed_command("v1 screensaver orbit-garden"),
+        );
         let content = GtkBox::new(Orientation::Vertical, 6);
         let picture = Picture::for_resource(&format!("/org/resf/outpost/screensavers/{id}.png"));
         picture.set_hexpand(true);
@@ -240,6 +242,9 @@ pub fn screen_lock_page() -> GtkBox {
         let tile = gtk::Overlay::new();
         tile.set_child(Some(&button));
         let check = gtk::CheckButton::new();
+        check.set_sensitive(!managed_command(
+            "v1 screensaver-random-include orbit-garden enabled",
+        ));
         check.set_tooltip_text(Some(&format!("Use {name}")));
         check.set_halign(Align::End);
         check.set_valign(Align::Start);
@@ -407,7 +412,7 @@ pub fn background_page() -> GtkBox {
         "Overview background",
         "Choose the background behind your Workspaces.",
     );
-    let saved = fs::read_to_string(preferences_path()).unwrap_or_default();
+    let saved = read_preferences().unwrap_or_default();
     let selected = Rc::new(std::cell::RefCell::new(current_background(&saved, 0, true)));
     let other = Rc::new(std::cell::RefCell::new(
         env::var("OUTPOST_WORKSPACE_BACKGROUND").unwrap_or_else(|_| "default".into()),
