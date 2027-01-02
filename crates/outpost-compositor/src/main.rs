@@ -6994,7 +6994,12 @@ impl State {
             target,
         );
         self.configure_workspace(workspace);
-        if let Some(keyboard) = self.seat.get_keyboard() {
+        // The keys belong to the Workspace in front. A window in another one
+        // gets them when the person goes there.
+        if self.session_lock.is_none()
+            && self.view_mode == ViewMode::Workspace(workspace)
+            && let Some(keyboard) = self.seat.get_keyboard()
+        {
             keyboard.set_focus(
                 self,
                 Some(surface.wl_surface().clone()),

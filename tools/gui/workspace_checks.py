@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import shlex
+import time
 import uuid
 
 
@@ -48,16 +49,25 @@ class WorkspaceChecks:
         self.type(destination)
         self.set_creation_switch('Allow writing', writable)
 
-    def run_workspace_probe(self, token):
-        descendants = self.launch_editor('2')
-        state = self.state()
-        editor = next(pid for pid in descendants if state['processes'].get(pid, {}).get('name') == 'outpost-editor')
+    def go_to_workspace(self, workspace):
+        self.overview()
+        self.click({'1': 320, '2': 934}[workspace], 400)  # Card of one of two Workspaces.
+        self.wait(lambda: 'view=workspace-' + workspace in self.state()['metrics'], 'Workspace ' + workspace)
+        time.sleep(.7)  # Complete the production Workspace transition.
+
+    def open_terminal(self):
         self.click(74, 766)
         frame = 'Outpost Shell Workspace 2'
         self.keyboard_focus(frame, 'Terminal')
         self.key('ret')
         self.wait(lambda: 'ptyxis' in self.state()['windows'].get('outpost-windows-v2-2', '').lower(),
                   'Workspace Terminal window')
+
+    def run_workspace_probe(self, token):
+        descendants = self.launch_editor('2')
+        state = self.state()
+        editor = next(pid for pid in descendants if state['processes'].get(pid, {}).get('name') == 'outpost-editor')
+        self.open_terminal()
         self.type('python3 /mnt/outpost-fixture/probe.py')
         self.key('ret')
         path = '/proc/' + editor + '/root/tmp/outpost-probe-' + token + '.json'
@@ -163,6 +173,37 @@ class WorkspaceChecks:
                 self.guest('kill ' + server_pid)
             for path in config['devices'].values():
                 self.guest('sudo rm -f ' + path)
+
+    def background_window_journey(self, report):
+        baseline = self.workspace_baseline()
+        self.overview()
+        self.new_workspace('Host Access')
+        self.press('New Workspace', 'Create Workspace')
+        self.wait(lambda: self.running(self.state()).get('2'), 'second Host Access Workspace')
+        descendants = self.launch_editor('2')
+        directory = self.guest('mktemp -d /home/outpost/gui-background.XXXXXX').strip()
+        source = Path(__file__).resolve().parents[2] / 'tests/fixtures/workspace/late_window.py'
+        self.fixture_write(directory + '/window.py', source.read_text())
+        windows = lambda: len(self.state()['windows'].get('outpost-windows-v2-2', '').splitlines())
+        typed = lambda: self.guest(f'cat {directory}/typed 2>/dev/null || true')
+        self.open_terminal()
+        self.type(f'python3 {directory}/window.py {directory}/typed 8')
+        self.key('ret')
+        before = windows()
+        self.go_to_workspace('1')
+        assert windows() == before, 'the window came before the change of Workspace'
+        self.wait(lambda: windows() == before + 1, 'window in Workspace 2')
+        time.sleep(1)
+        self.type('secret')
+        time.sleep(1)
+        assert typed() == '', 'a window in Workspace 2 took keys typed in Workspace 1'
+        # The window opened after the change to Workspace 1. Nobody clicked it, and the way back gives it the keys.
+        self.guest(f'rm -f {directory}/typed')
+        self.go_to_workspace('2')
+        self.type('hello')
+        self.wait(lambda: typed() == 'hello', 'keys in the window after the change to its Workspace')
+        self.close_workspace('2', descendants, baseline)
+        report['checks'].append('a window that opened in another Workspace took no keys')
 
     def mount_failure_journey(self, report):
         source, config = self.volume_fixture()
