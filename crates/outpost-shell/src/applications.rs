@@ -395,6 +395,15 @@ impl Manager {
     pub fn is_launcher(&self) -> bool {
         self.0.view.borrow().as_str() == "launcher"
     }
+    pub fn workspace(&self) -> usize {
+        self.0.workspace
+    }
+    /// Remove a program that is gone. Its button had the keyboard, the search
+    /// field takes it over.
+    pub fn forget_program(&self) {
+        self.refresh_launcher();
+        self.0.search.grab_focus();
+    }
     pub fn refresh_launcher(&self) {
         if let Some(f) = self.0.refresh.borrow().as_ref() {
             f();

@@ -9,7 +9,7 @@ use std::{
 };
 
 use file_service::{FileQuery, FileQueryKind, decode_hex, encode_hex};
-use outpost_platform::SealedWorkspacePolicy;
+use outpost_platform::{SealedWorkspacePolicy, desktop_entry::NAME_LIMIT};
 
 pub mod file_service;
 pub mod isolation;
@@ -124,6 +124,8 @@ impl FlatpakLaunchRequest {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DesktopLaunchRequest {
     pub application_id: String,
+    /// The name that Applications showed.
+    pub name: String,
     pub application_scale_percent: u16,
     pub appearance: ApplicationAppearance,
 }
@@ -182,10 +184,14 @@ impl OpenPathUsingRequest {
 impl DesktopLaunchRequest {
     pub fn new(
         application_id: String,
+        name: String,
         application_scale_percent: u16,
         appearance: ApplicationAppearance,
     ) -> Result<Self, ProtocolError> {
-        if !valid_desktop_application_id(&application_id) {
+        if !valid_desktop_application_id(&application_id)
+            || name.is_empty()
+            || name.len() > NAME_LIMIT
+        {
             return Err(ProtocolError::UnknownApplication);
         }
         if !(85..=115).contains(&application_scale_percent) {
@@ -193,6 +199,7 @@ impl DesktopLaunchRequest {
         }
         Ok(Self {
             application_id,
+            name,
             application_scale_percent,
             appearance,
         })
@@ -305,8 +312,9 @@ impl SupervisorRequest {
                 request.appearance.label()
             ),
             Self::LaunchDesktop(request) => format!(
-                "v{WORKSPACE_RUNTIME_PROTOCOL_VERSION} launch-desktop {} {} {}",
+                "v{WORKSPACE_RUNTIME_PROTOCOL_VERSION} launch-desktop {} {} {} {}",
                 request.application_id,
+                encode_hex(request.name.as_bytes()),
                 request.application_scale_percent,
                 request.appearance.label(),
             ),
@@ -377,16 +385,25 @@ impl SupervisorRequest {
                         .ok_or(ProtocolError::InvalidAppearance)?,
                 )?))
             }
-            [version, "launch-desktop", application_id, scale, appearance]
-                if *version == format!("v{WORKSPACE_RUNTIME_PROTOCOL_VERSION}") =>
-            {
+            [
+                version,
+                "launch-desktop",
+                application_id,
+                name,
+                scale,
+                appearance,
+            ] if *version == format!("v{WORKSPACE_RUNTIME_PROTOCOL_VERSION}") => {
                 let scale = scale
                     .parse::<u16>()
                     .map_err(|_| ProtocolError::InvalidScale)?;
                 let appearance = ApplicationAppearance::parse(appearance)
                     .ok_or(ProtocolError::InvalidAppearance)?;
+                let name = decode_hex(name, NAME_LIMIT)
+                    .and_then(|name| String::from_utf8(name).ok())
+                    .ok_or(ProtocolError::UnknownApplication)?;
                 Ok(Self::LaunchDesktop(DesktopLaunchRequest::new(
                     (*application_id).to_owned(),
+                    name,
                     scale,
                     appearance,
                 )?))
@@ -1098,6 +1115,7 @@ mod tests {
         let file = File::open("/dev/null").unwrap();
         let request = DesktopLaunchRequest::new(
             "org.resf.Outpost.Stacks.desktop".to_owned(),
+            "Stacks \u{2660}".to_owned(),
             100,
             ApplicationAppearance::Dark,
         )
@@ -1108,14 +1126,16 @@ mod tests {
         let received = receiver.receive().unwrap();
         assert_eq!(received.request, SupervisorRequest::LaunchDesktop(request));
         assert!(received.wayland_socket.is_some());
-        assert_eq!(
-            DesktopLaunchRequest::new(
-                "/bin/sh.desktop".to_owned(),
-                100,
-                ApplicationAppearance::Dark,
-            ),
-            Err(ProtocolError::UnknownApplication)
-        );
+        for (id, name) in [
+            ("/bin/sh.desktop", "Shell".to_owned()),
+            ("stacks.desktop", String::new()),
+            ("stacks.desktop", "a".repeat(NAME_LIMIT + 1)),
+        ] {
+            assert_eq!(
+                DesktopLaunchRequest::new(id.to_owned(), name, 100, ApplicationAppearance::Dark),
+                Err(ProtocolError::UnknownApplication)
+            );
+        }
     }
 
     #[test]

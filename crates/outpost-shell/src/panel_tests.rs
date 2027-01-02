@@ -681,6 +681,26 @@ fn applications_use_equal_full_width_tiles_and_reset_favorites() {
             .is_ok_and(|l| l.text() == "Terminal")
     }));
     window.close();
+    assert_eq!(
+        ui::program_image("outpost-editor").icon_name().as_deref(),
+        Some("outpost-editor")
+    );
+    let folder = std::env::temp_dir().join(format!("outpost-icon-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let picture = folder.join("icon.png");
+    gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, 1, 1)
+        .unwrap()
+        .savev(&picture, "png", &[])
+        .unwrap();
+    let shown = ui::program_image(picture.to_str().unwrap()).gicon();
+    assert!(shown.is_some_and(|icon| icon.is::<gio::BytesIcon>()));
+    // A named pipe would hold the desktop until somebody writes into it.
+    let pipe = folder.join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let fallback = ui::program_image(pipe.to_str().unwrap()).icon_name();
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(fallback.as_deref(), Some("application-x-executable"));
 }
 
 #[test]

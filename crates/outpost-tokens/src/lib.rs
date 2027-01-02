@@ -656,6 +656,10 @@ pub fn runtime_path(name: &str) -> PathBuf {
     runtime_dir().join(name)
 }
 
+/// The compositor writes the policy of each running Workspace into a file with this
+/// prefix and the number of the Workspace.
+pub const WORKSPACE_POLICY_PREFIX: &str = "outpost-workspace-policy-v1-";
+
 // Standard prefix/share layout also supports GTK_DATA_PREFIX inside Flatpak.
 pub fn gtk_theme_data_dir() -> PathBuf {
     runtime_path("outpost-theme").join("share")

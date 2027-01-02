@@ -132,6 +132,7 @@ mod tests {
                 scope: "user".into(),
                 reference: format!("app/{id}/x86_64/stable"),
             },
+            entry: None,
         }
     }
     #[test]

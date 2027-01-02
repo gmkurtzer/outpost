@@ -79,7 +79,9 @@ stretched beyond their supported geometry.
 The shell provides Applications, Files, Search, Global Settings,
 notifications, locking, and system actions. First-party applications include a
 native editor, Minesweeper, Solitaire, and Pinball. Installed applications are
-shown alongside the built-in applications.
+shown alongside the built-in applications. Programs from packages and Flatpak
+appear as well; packaged programs which need a terminal do not. A desktop entry in
+your own `~/.local/share/applications` counts only in Workspaces with Host Access.
 
 ## Appearance and accessibility
 

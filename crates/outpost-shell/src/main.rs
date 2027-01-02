@@ -1205,7 +1205,7 @@ fn applications_panel(
             let favorites = favorite_application_ids().unwrap_or_default();
             let query = search.text();
             let selected = category.borrow().clone();
-            let catalog = workflows::application_catalog();
+            let catalog = workflows::application_catalog(workspace);
             running_icons::register_paths();
             let mut count = 0;
             for spec in catalog {
@@ -1217,14 +1217,15 @@ fn applications_panel(
                 let card = Button::new();
                 card.add_css_class("outpost-app-launcher");
                 let content = GtkBox::new(Orientation::Vertical, 8);
-                content.set_halign(Align::Center);
                 content.set_valign(Align::Center);
-                let image = Image::from_icon_name(&spec.icon);
+                let image = ui::program_image(&spec.icon);
                 image.set_pixel_size(48);
                 content.append(&image);
                 let name = Label::new(Some(&spec.title));
+                name.set_single_line_mode(true);
                 name.set_ellipsize(pango::EllipsizeMode::End);
-                name.set_max_width_chars(16);
+                // The same width for every name keeps the number of columns.
+                name.set_max_width_chars(12);
                 name.set_width_chars(12);
                 name.add_css_class("outpost-card-title");
                 content.append(&name);
@@ -1237,7 +1238,7 @@ fn applications_panel(
                     connect_catalog_application_action(
                         &card,
                         &status,
-                        workspace,
+                        &manager,
                         &spec,
                         &files_button,
                         &settings_button,
@@ -1343,7 +1344,7 @@ fn favorite_application_ids() -> Result<Vec<String>, String> {
 fn connect_catalog_application_action(
     button: &Button,
     status: &Label,
-    workspace: usize,
+    manager: &applications::Manager,
     spec: &workflows::CatalogApplication,
     files_button: &ui::PanelButton,
     settings_button: &ui::PanelButton,
@@ -1371,7 +1372,7 @@ fn connect_catalog_application_action(
                 date_button.popup();
             });
         }
-        _ => connect_catalog_launch(button, status, workspace, &spec.launch),
+        _ => connect_catalog_launch(button, status, manager, spec),
     }
 }
 
@@ -3113,24 +3114,43 @@ fn format_file_time(seconds: u64) -> String {
 fn connect_catalog_launch(
     button: &Button,
     status: &Label,
-    workspace: usize,
-    launch: &workflows::ApplicationLaunch,
+    manager: &applications::Manager,
+    spec: &workflows::CatalogApplication,
 ) {
-    let command = match launch {
-        workflows::ApplicationLaunch::BuiltIn(application) => {
-            format!("v1 launch {workspace} {application}\n")
-        }
-        workflows::ApplicationLaunch::Desktop(desktop_id) => {
-            format!("v1 launch-desktop {workspace} {desktop_id}\n")
-        }
-        workflows::ApplicationLaunch::Flatpak { scope, reference } => {
-            format!("v1 launch-flatpak {workspace} {scope} {reference}\n")
-        }
-    };
+    let workspace = manager.workspace();
+    let (launch, entry) = (spec.launch.clone(), spec.entry.clone());
+    let title = spec.title.clone();
+    let manager = manager.clone();
     let status = status.clone();
-    button.connect_clicked(move |button| match send_command(&command) {
-        Ok(()) => ui::dismiss_containing_panel(button),
-        Err(message) => show_workflow_error(&status, &message),
+    button.connect_clicked(move |button| {
+        let command = match &launch {
+            workflows::ApplicationLaunch::BuiltIn(application) => {
+                format!("v1 launch {workspace} {application}\n")
+            }
+            workflows::ApplicationLaunch::Desktop(desktop_id) => {
+                // The program can be gone since the list was read.
+                let person = workflows::shows_entries_of_person(workspace);
+                let folders = outpost_platform::desktop_entry::folders(person);
+                if !entry
+                    .as_ref()
+                    .is_some_and(|entry| workflows::still_installed(entry, &title, &folders))
+                {
+                    manager.forget_program();
+                    show_workflow_error(&status, &format!("{title} was removed or changed."));
+                    return;
+                }
+                let folders = outpost_platform::desktop_entry::folders_label(person);
+                let name = hex_text(&title, outpost_platform::desktop_entry::NAME_LIMIT);
+                format!("v1 launch-desktop {workspace} {folders} {desktop_id} {name}\n")
+            }
+            workflows::ApplicationLaunch::Flatpak { scope, reference } => {
+                format!("v1 launch-flatpak {workspace} {scope} {reference}\n")
+            }
+        };
+        match send_command(&command) {
+            Ok(()) => ui::dismiss_containing_panel(button),
+            Err(message) => show_workflow_error(&status, &message),
+        }
     });
 }
 

@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, env, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+use outpost_platform::{WorkspaceCapability, WorkspaceProfile, desktop_entry};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ApplicationSpec {
@@ -25,6 +31,8 @@ pub struct CatalogApplication {
     pub categories: Vec<String>,
     pub keywords: Vec<String>,
     pub launch: ApplicationLaunch,
+    /// The desktop entry that Applications listed.
+    pub entry: Option<PathBuf>,
 }
 
 pub const APPLICATIONS: [ApplicationSpec; 9] = [
@@ -93,6 +101,14 @@ pub const APPLICATIONS: [ApplicationSpec; 9] = [
     },
 ];
 
+/// The programs that Terminal, Browser, Files and Software start.
+const BUILT_IN_ENTRIES: [&str; 4] = [
+    "org.gnome.Ptyxis.desktop",
+    "firefox.desktop",
+    "org.gnome.Nautilus.desktop",
+    "org.gnome.Software.desktop",
+];
+
 pub fn accepts_file_drop(application: ApplicationSpec) -> bool {
     matches!(application.id, "browser" | "text-editor")
 }
@@ -101,8 +117,26 @@ pub fn application(id: &str) -> Option<ApplicationSpec> {
     APPLICATIONS.iter().copied().find(|spec| spec.id == id)
 }
 
-pub fn application_catalog() -> Vec<CatalogApplication> {
-    let mut catalog = application_catalog_from_dirs(application_data_dirs());
+/// Only a Workspace with the home of the person has the person's own folder. Its
+/// published policy decides, because it keeps the policy that it started with.
+pub fn shows_entries_of_person(workspace: usize) -> bool {
+    let policy = format!("{}{workspace}", outpost_tokens::WORKSPACE_POLICY_PREFIX);
+    let policy = desktop_entry::read_regular(&outpost_tokens::runtime_path(&policy), 64 * 1024);
+    let policy = String::from_utf8(policy.unwrap_or_default()).unwrap_or_default();
+    has_home_of_person(&policy)
+}
+
+fn has_home_of_person(policy: &str) -> bool {
+    let value = |key: &str| policy.lines().find_map(|line| line.strip_prefix(key));
+    let storage = WorkspaceCapability::PersistentStorage.label();
+    value("profile=") == Some(WorkspaceProfile::HostAccess.label())
+        && value("disabled-capabilities=")
+            .is_some_and(|disabled| disabled.split(',').all(|name| name != storage))
+}
+
+pub fn application_catalog(workspace: usize) -> Vec<CatalogApplication> {
+    let mut catalog =
+        application_catalog_from_dirs(desktop_entry::folders(shows_entries_of_person(workspace)));
     for (scope, root) in flatpak_installations() {
         catalog.extend(flatpak_catalog_from(&scope, &root));
     }
@@ -141,14 +175,15 @@ pub(super) fn flatpak_catalog_from(scope: &str, root: &std::path::Path) -> Vec<C
         if !valid_desktop_id(&desktop_id) {
             continue;
         }
-        let Ok(contents) = read_entry(&entry.path()) else {
+        let Ok(contents) = desktop_entry::read(&entry.path()) else {
             continue;
         };
-        let fields = desktop_fields(&contents);
+        let fields = desktop_entry::fields(&contents);
         let Some(app_id) = fields.get("X-Flatpak") else {
             continue;
         };
-        if !outpost_platform::flatpak::valid_name(app_id) {
+        if !desktop_entry::is_application(&fields) || !outpost_platform::flatpak::valid_name(app_id)
+        {
             continue;
         }
         let current = root.join("app").join(app_id).join("current");
@@ -164,9 +199,7 @@ pub(super) fn flatpak_catalog_from(scope: &str, root: &std::path::Path) -> Vec<C
         {
             continue;
         }
-        let Some(mut app) =
-            parse_outpost_desktop_entry_with_id(&desktop_id, &contents, Some(app_id))
-        else {
+        let Some(mut app) = catalog_application(&desktop_id, &fields, app_id) else {
             continue;
         };
         app.id = format!("flatpak-{scope}-{app_id}");
@@ -184,28 +217,14 @@ pub(super) fn desktop_icon(key: &str) -> Option<String> {
     if !valid_desktop_id(&id) {
         return None;
     }
-    let contents = application_data_dirs()
+    let contents = desktop_entry::folders(true)
         .into_iter()
-        .find_map(|dir| read_entry(&dir.join(&id)).ok())?;
-    let fields = desktop_fields(&contents);
+        .find_map(|dir| desktop_entry::read(&dir.join(&id)).ok())?;
+    let fields = desktop_entry::fields(&contents);
     if fields.get("Type") != Some(&"Application") || fields.get("Hidden") == Some(&"true") {
         return None;
     }
     Some(fields.get("Icon")?.trim().to_owned())
-}
-
-fn application_data_dirs() -> Vec<PathBuf> {
-    let mut directories = Vec::new();
-    if let Some(data_home) = env::var_os("XDG_DATA_HOME") {
-        directories.push(PathBuf::from(data_home).join("applications"));
-    } else if let Some(home) = env::var_os("HOME") {
-        directories.push(PathBuf::from(home).join(".local/share/applications"));
-    }
-    let data_dirs =
-        env::var_os("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    directories
-        .extend(env::split_paths(&data_dirs).map(|directory| directory.join("applications")));
-    directories
 }
 
 fn application_catalog_from_dirs(directories: Vec<PathBuf>) -> Vec<CatalogApplication> {
@@ -229,16 +248,19 @@ fn application_catalog_from_dirs(directories: Vec<PathBuf>) -> Vec<CatalogApplic
             };
             if !desktop_id.ends_with(".desktop")
                 || desktop_ids.iter().any(|known| known == &desktop_id)
+                || BUILT_IN_ENTRIES.contains(&desktop_id.as_str())
             {
                 continue;
             }
             desktop_ids.push(desktop_id.clone());
-            let Ok(contents) = read_entry(&path) else {
+            let Ok(contents) = desktop_entry::read(&path) else {
                 continue;
             };
-            let Some(application) = parse_outpost_desktop_entry(&desktop_id, &contents) else {
+            let Some(mut application) = parse_desktop_entry(&desktop_id, &path, &contents, runs)
+            else {
                 continue;
             };
+            application.entry = Some(path);
             catalog.insert(application.id.clone(), application);
         }
     }
@@ -264,78 +286,58 @@ fn catalog_from_static(spec: ApplicationSpec) -> CatalogApplication {
             .map(|value| (*value).to_owned())
             .collect(),
         launch: ApplicationLaunch::BuiltIn(spec.id),
+        entry: None,
     }
 }
 
-// Flatpak exports are symlinks. Check the opened target, not its pathname.
-fn read_entry(path: &std::path::Path) -> std::io::Result<String> {
-    use std::{
-        io::{Error, Read},
-        os::unix::fs::OpenOptionsExt,
-    };
-    const MAX: u64 = 256 * 1024;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(Error::other("Expected a regular desktop entry"));
-    }
-    let mut text = String::new();
-    file.take(MAX + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > MAX {
-        return Err(Error::other("Desktop entry is too large"));
-    }
-    Ok(text)
+/// The entry can be gone since the list was read, or the entry of another program
+/// with the same file name takes its place.
+pub fn still_installed(entry: &Path, title: &str, folders: &[PathBuf]) -> bool {
+    entry
+        .file_name()
+        .and_then(|id| desktop_entry::installed_as(id.to_str()?, title, folders, runs))
+        .is_some_and(|(path, _)| path == entry)
 }
 
-fn desktop_fields(contents: &str) -> BTreeMap<&str, &str> {
-    let mut fields = BTreeMap::new();
-    let mut in_desktop_entry = false;
-    for line in contents.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_desktop_entry = line == "[Desktop Entry]";
-            continue;
-        }
-        if !in_desktop_entry || line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        fields.entry(key).or_insert(value);
-    }
-    fields
+/// GLib asks the system, so access lists count too.
+pub fn runs(program: &Path) -> bool {
+    gtk::glib::find_program_in_path(program).is_some()
 }
 
-fn parse_outpost_desktop_entry(desktop_id: &str, contents: &str) -> Option<CatalogApplication> {
-    parse_outpost_desktop_entry_with_id(desktop_id, contents, None)
-}
-
-fn parse_outpost_desktop_entry_with_id(
+fn parse_desktop_entry(
     desktop_id: &str,
+    path: &Path,
     contents: &str,
-    flatpak_id: Option<&str>,
+    runs: impl Fn(&Path) -> bool,
 ) -> Option<CatalogApplication> {
-    let fields = desktop_fields(contents);
-    if fields.get("Type") != Some(&"Application")
-        || fields.get("NoDisplay") == Some(&"true")
-        || fields.get("Hidden") == Some(&"true")
-    {
+    let fields = desktop_entry::fields(contents);
+    if !desktop_entry::is_listed(&fields, path, runs) {
         return None;
     }
-    let id = flatpak_id.or_else(|| fields.get("X-Outpost-Application-ID").copied())?;
-    let valid_id = if flatpak_id.is_some() {
-        outpost_platform::flatpak::valid_name(id)
-    } else {
-        valid_identifier(id)
+    let id = match fields.get("X-Outpost-Application-ID") {
+        Some(id) => valid_identifier(id).then_some(*id)?,
+        // With its dot, the file name of a package is never the name of a built-in application.
+        None => desktop_id,
     };
-    if !valid_id || !valid_desktop_id(desktop_id) {
+    catalog_application(desktop_id, &fields, id)
+}
+
+fn catalog_application(
+    desktop_id: &str,
+    fields: &BTreeMap<&str, &str>,
+    id: &str,
+) -> Option<CatalogApplication> {
+    if !valid_desktop_id(desktop_id) {
         return None;
     }
-    let title = fields.get("Name")?.trim();
-    let icon = fields.get("Icon")?.trim();
-    if title == "Applications Design Preview" || title.is_empty() || icon.is_empty() {
+    let title = desktop_entry::text(fields, "Name")?;
+    let icon = desktop_entry::text(fields, "Icon")
+        .filter(|icon| !icon.is_empty())
+        .unwrap_or_else(|| "application-x-executable".to_owned());
+    if title == "Applications Design Preview"
+        || title.is_empty()
+        || title.len() > desktop_entry::NAME_LIMIT
+    {
         return None;
     }
     let categories = split_list(
@@ -352,12 +354,13 @@ fn parse_outpost_desktop_entry_with_id(
     );
     Some(CatalogApplication {
         id: id.to_owned(),
-        title: title.to_owned(),
-        icon: icon.to_owned(),
+        title,
+        icon,
         startup_wm_class: fields.get("StartupWMClass").map(|v| v.trim().to_owned()),
         categories,
         keywords,
         launch,
+        entry: None,
     })
 }
 
@@ -451,7 +454,20 @@ pub const SEARCH_RESULTS: [SearchResult; 5] = [
 ];
 
 fn matches_category(category: &str, tag: &str) -> bool {
-    category == tag || (category == "Games" && matches!(tag, "Play" | "Game"))
+    category == tag
+        || match category {
+            "Work" => matches!(
+                tag,
+                "Office" | "Network" | "Education" | "Science" | "Utility"
+            ),
+            "Create" => matches!(
+                tag,
+                "Graphics" | "AudioVideo" | "Audio" | "Video" | "Development"
+            ),
+            "Games" => matches!(tag, "Play" | "Game"),
+            "System" => tag == "Settings",
+            _ => false,
+        }
 }
 
 pub fn matches_application(spec: ApplicationSpec, category: &str, query: &str) -> bool {
@@ -510,12 +526,16 @@ fn matches_owned_text(title: &str, keywords: &[String], query: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, time::SystemTime};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        time::SystemTime,
+    };
 
     use super::{
-        APPLICATIONS, ApplicationLaunch, SEARCH_RESULTS, SearchAction, accepts_file_drop,
-        application, application_catalog_from_dirs, matches_application, matches_search_result,
-        opens_files_panel,
+        APPLICATIONS, ApplicationLaunch, BUILT_IN_ENTRIES, SEARCH_RESULTS, SearchAction,
+        accepts_file_drop, application, application_catalog_from_dirs, matches_application,
+        matches_search_result, opens_files_panel,
     };
 
     #[cfg(unix)]
@@ -526,6 +546,61 @@ mod tests {
         assert!(!super::launcher_matches(app, &[], "Favorites", ""));
         assert!(super::launcher_matches(app, &[], "Favorites", "terminal"));
         assert!(super::launcher_matches(app, &[], "Games", "terminal"));
+    }
+    #[test]
+    fn only_host_access_with_persistent_storage_has_the_home_of_the_person() {
+        use outpost_platform::{
+            WorkspaceCapability, WorkspaceId, WorkspacePolicy, WorkspaceProfile,
+        };
+        let home = |profile, disabled: &[WorkspaceCapability]| {
+            let policy = WorkspacePolicy::new(WorkspaceId::new(1).unwrap()).with_profile(profile);
+            let sealed = disabled
+                .iter()
+                .fold(policy, |policy, name| {
+                    policy.with_capability_disabled(*name)
+                })
+                .seal()
+                .unwrap();
+            super::has_home_of_person(&format!("state=running\n{}", sealed.canonical()))
+        };
+        let (host, storage) = (
+            WorkspaceProfile::HostAccess,
+            WorkspaceCapability::PersistentStorage,
+        );
+        assert!(home(host, &[]));
+        assert!(home(host, &[WorkspaceCapability::Camera]));
+        assert!(!home(host, &[WorkspaceCapability::Camera, storage]));
+        assert!(!home(WorkspaceProfile::Sandboxed, &[]));
+        assert!(!super::has_home_of_person(""));
+    }
+
+    #[test]
+    fn a_listed_program_does_not_start_under_the_name_of_another_one() {
+        let root = std::env::temp_dir().join(format!("outpost-listed-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let folders = [root.join("own"), root.join("system")];
+        let [own, system] = folders
+            .each_ref()
+            .map(|folder| folder.join("office.desktop"));
+        let write = |path: &PathBuf, name: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let entry =
+                format!("[Desktop Entry]\nType=Application\nName={name}\nIcon=x\nExec=/bin/sh\n");
+            fs::write(path, entry).unwrap();
+        };
+        write(&own, r"My\sMail");
+        write(&system, r"My\sMail");
+        let listed = application_catalog_from_dirs(folders.to_vec());
+        let listed = listed.iter().find(|program| program.title == "My Mail");
+        assert_eq!(listed.unwrap().entry.as_ref(), Some(&own));
+        assert!(super::still_installed(&own, "My Mail", &folders));
+        write(&own, "Calendar");
+        assert!(!super::still_installed(&own, "My Mail", &folders));
+        // The system has a program with the same file name and title.
+        fs::remove_file(&own).unwrap();
+        assert!(!super::still_installed(&own, "My Mail", &folders));
+        assert!(super::still_installed(&system, "My Mail", &folders));
+        fs::remove_dir_all(&root).unwrap();
     }
     #[test]
     fn flatpak_exports_refresh_and_keep_scoped_launch_identity() {
@@ -545,9 +620,9 @@ mod tests {
         let desktop = exports.join("org.libsdl.Maelstrom.desktop");
         let text = "[Desktop Entry]\nType=Application\nName=Maelstrom\nIcon=org.libsdl.Maelstrom\nStartupWMClass=maelstrom-game\nCategories=Game;ArcadeGame;\nX-Flatpak=org.libsdl.Maelstrom\nExec=/arbitrary/command\n";
         assert!(super::flatpak_catalog_from("user", &root).is_empty());
-        assert!(super::read_entry(&exports).is_err());
+        assert!(super::desktop_entry::read(&exports).is_err());
         fs::write(&desktop, "x".repeat(256 * 1024 + 1)).unwrap();
-        assert!(super::read_entry(&desktop).is_err());
+        assert!(super::desktop_entry::read(&desktop).is_err());
         fs::write(&desktop, text).unwrap();
         let entries = super::flatpak_catalog_from("user", &root);
         assert_eq!(entries.len(), 1);
@@ -596,16 +671,20 @@ mod tests {
             assert!(matches_application(application(id).unwrap(), "Games", ""));
         }
         assert!(!matches_application(APPLICATIONS[0], "Games", ""));
-        let game = super::parse_outpost_desktop_entry(
+        let game = super::parse_desktop_entry(
             "org.resf.Outpost.Solitaire.desktop",
+            Path::new("org.resf.Outpost.Solitaire.desktop"),
             include_str!("../../../applications/solitaire/data/org.resf.Outpost.Solitaire.desktop"),
+            |_| true,
         )
         .unwrap();
         assert_eq!(game.title, "Solitaire");
         assert_eq!(game.icon, "outpost-solitaire");
-        let pinball = super::parse_outpost_desktop_entry(
+        let pinball = super::parse_desktop_entry(
             "org.resf.Outpost.Pinball.desktop",
+            Path::new("org.resf.Outpost.Pinball.desktop"),
             include_str!("../../../applications/pinball/data/org.resf.Outpost.Pinball.desktop"),
+            |_| true,
         )
         .unwrap();
         assert_eq!(pinball.title, "Pinball");
@@ -615,6 +694,24 @@ mod tests {
             &game, "Games", "editor"
         ));
         assert!(!super::matches_catalog_application(&game, "Work", ""));
+    }
+
+    #[test]
+    fn a_program_runs_only_with_the_right_to_execute_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("outpost-runs-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let program = root.join("program");
+        fs::write(&program, "#!/bin/sh\n").unwrap();
+        for (mode, expected) in [(0o644, false), (0o755, true)] {
+            fs::set_permissions(&program, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(super::runs(&program), expected, "{mode:o}");
+        }
+        fs::remove_file(&program).unwrap();
+        assert!(!super::runs(&program));
+        assert!(!super::runs(&root));
+        fs::remove_dir(&root).unwrap();
+        assert!(super::runs(std::path::Path::new("sh")));
     }
 
     #[test]
@@ -719,7 +816,7 @@ mod tests {
         let desktop = directory.join("org.resf.Outpost.Stacks.desktop");
         fs::write(
             &desktop,
-            "[Desktop Entry]\nType=Application\nName=Stacks\nIcon=outpost-stacks\nKeywords=blocks;game;\nX-Outpost-Application-ID=stacks\nX-Outpost-Categories=Play;\n",
+            "[Desktop Entry]\nType=Application\nName=Stacks\nIcon=outpost-stacks\nKeywords=blocks;game;\nExec=/bin/sh\nX-Outpost-Application-ID=stacks\nX-Outpost-Categories=Play;\n",
         )
         .unwrap();
 
@@ -737,12 +834,167 @@ mod tests {
 
         fs::write(
             &desktop,
-            "[Desktop Entry]\nType=Application\nName=alpha Stacks Deluxe\nIcon=outpost-stacks\nKeywords=blocks;game;\nX-Outpost-Application-ID=stacks\nX-Outpost-Categories=Play;\n",
+            "[Desktop Entry]\nType=Application\nName=alpha Stacks Deluxe\nIcon=outpost-stacks\nKeywords=blocks;game;\nExec=/bin/sh\nX-Outpost-Application-ID=stacks\nX-Outpost-Categories=Play;\n",
         )
         .unwrap();
         let second = application_catalog_from_dirs(vec![directory.clone()]);
         assert_eq!(second[0].id, "stacks");
         assert_eq!(second[0].title, "alpha Stacks Deluxe");
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn package_desktop_entries_are_shown_with_their_file_identity() {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "outpost-package-catalog-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        fs::write(
+            directory.join("org.gnome.Calculator.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Calculator\nIcon=org.gnome.Calculator\nExec=/bin/sh\nCategories=GNOME;GTK;Utility;\n",
+        )
+        .unwrap();
+        let catalog = application_catalog_from_dirs(vec![directory.clone()]);
+        let calculator = catalog
+            .iter()
+            .find(|app| app.id == "org.gnome.Calculator.desktop")
+            .expect("package application");
+        assert_eq!(calculator.title, "Calculator");
+        assert_eq!(calculator.icon, "org.gnome.Calculator");
+        assert!(super::matches_catalog_application(calculator, "Work", ""));
+        assert!(!super::matches_catalog_application(
+            calculator, "Create", ""
+        ));
+        assert_eq!(
+            calculator.launch,
+            ApplicationLaunch::Desktop("org.gnome.Calculator.desktop".to_owned())
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn every_main_category_has_a_tab() {
+        for (tag, tab) in [
+            ("AudioVideo", "Create"),
+            ("Audio", "Create"),
+            ("Video", "Create"),
+            ("Development", "Create"),
+            ("Education", "Work"),
+            ("Game", "Games"),
+            ("Graphics", "Create"),
+            ("Network", "Work"),
+            ("Office", "Work"),
+            ("Science", "Work"),
+            ("Settings", "System"),
+            ("System", "System"),
+            ("Utility", "Work"),
+        ] {
+            let tabs: Vec<_> = ["Work", "Create", "Games", "System"]
+                .into_iter()
+                .filter(|name| super::matches_category(name, tag))
+                .collect();
+            assert_eq!(tabs, [tab], "{tag}");
+        }
+    }
+
+    #[test]
+    fn refused_package_entry_is_left_out() {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "outpost-package-refused-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("reason.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Reason\nIcon=reason-icon\nExec=/bin/sh\nTryExec=outpost-no-such-program\n",
+        )
+        .unwrap();
+        let catalog = application_catalog_from_dirs(vec![directory.clone()]);
+        assert!(catalog.iter().all(|app| app.id != "reason.desktop"));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_package_neither_replaces_nor_repeats_a_builtin_application() {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "outpost-package-terminal-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("terminal.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Other Terminal\nIcon=other-terminal\nExec=/bin/sh\n",
+        )
+        .unwrap();
+        for desktop_id in BUILT_IN_ENTRIES {
+            fs::write(
+                directory.join(desktop_id),
+                "[Desktop Entry]\nType=Application\nName=Duplicate Program\nIcon=duplicate\nExec=/bin/sh\n",
+            )
+            .unwrap();
+        }
+        let catalog = application_catalog_from_dirs(vec![directory.clone()]);
+        let terminal = catalog
+            .iter()
+            .find(|app| app.id == "terminal")
+            .expect("built-in terminal");
+        assert_eq!(terminal.title, "Terminal");
+        assert_eq!(terminal.icon, "outpost-terminal");
+        assert_eq!(terminal.launch, ApplicationLaunch::BuiltIn("terminal"));
+        let other = catalog.iter().find(|app| app.title == "Other Terminal");
+        assert_eq!(
+            other.expect("program of a package").launch,
+            ApplicationLaunch::Desktop("terminal.desktop".to_owned())
+        );
+        assert!(catalog.iter().all(|app| app.title != "Duplicate Program"));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_hidden_entry_of_the_person_hides_the_package_program() {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "outpost-person-hidden-{}-{nonce}",
+            std::process::id()
+        ));
+        let person = root.join("person");
+        let system = root.join("system");
+        fs::create_dir_all(&person).unwrap();
+        fs::create_dir_all(&system).unwrap();
+        let entry = "[Desktop Entry]\nType=Application\nName=Calculator\nIcon=org.gnome.Calculator\nExec=/bin/sh\n";
+        fs::write(system.join("org.gnome.Calculator.desktop"), entry).unwrap();
+        assert!(
+            application_catalog_from_dirs(vec![system.clone()])
+                .iter()
+                .any(|app| app.id == "org.gnome.Calculator.desktop")
+        );
+        fs::write(
+            person.join("org.gnome.Calculator.desktop"),
+            format!("{entry}Hidden=true\n"),
+        )
+        .unwrap();
+        let catalog = application_catalog_from_dirs(vec![person.clone(), system.clone()]);
+        assert!(
+            catalog
+                .iter()
+                .all(|app| app.id != "org.gnome.Calculator.desktop")
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

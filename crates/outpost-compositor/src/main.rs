@@ -57,8 +57,8 @@ use outpost_platform::{
     ApplicationId as PlatformApplicationId, Capability, FolderShare, MachinePolicy, NetworkAccess,
     PermissionBroker, PortalDecision, PortalRequest, RequestState, RootAccess, ScreensaverKind,
     ScreensaverSettings, SealedWorkspacePolicy, SelinuxState, ShareAccess, WorkspaceCapability,
-    WorkspaceId as PlatformWorkspaceId, WorkspacePolicy, WorkspaceProfile, discover_selinux,
-    load_machine_policy,
+    WorkspaceId as PlatformWorkspaceId, WorkspacePolicy, WorkspaceProfile, desktop_entry,
+    discover_selinux, load_machine_policy,
 };
 use outpost_workspace::{
     ApplicationAppearance, ApplicationLaunch as SupervisorApplication, DesktopLaunchRequest,
@@ -169,7 +169,6 @@ smithay::backend::renderer::element::render_elements! {
 const METRICS_FILE: &str = "outpost-gate4-metrics";
 const SHELL_SOCKET_FILE: &str = "outpost-shell-v1.sock";
 const WINDOW_STATE_PREFIX: &str = "outpost-windows-v2-";
-const WORKSPACE_POLICY_PREFIX: &str = "outpost-workspace-policy-v1-";
 const WORKSPACE_AUDIT_FILE: &str = "outpost-workspace-audit-v1.log";
 const MACHINE_POLICY_PATH: &str = "/etc/outpost/policy.conf";
 const LEGACY_DEMO_PATHS: [&str; 3] = [
@@ -304,7 +303,11 @@ fn window_state_path(workspace: usize) -> PathBuf {
 }
 
 fn workspace_policy_state_path(workspace: usize) -> PathBuf {
-    outpost_tokens::runtime_path(&format!("{WORKSPACE_POLICY_PREFIX}{}", workspace + 1))
+    outpost_tokens::runtime_path(&format!(
+        "{}{}",
+        outpost_tokens::WORKSPACE_POLICY_PREFIX,
+        workspace + 1
+    ))
 }
 
 fn window_icon_name(app_id: &str) -> &str {
@@ -7912,13 +7915,32 @@ impl State {
                 self.launch_flatpak_application(index, scope, reference)
                     .map_err(|e| format!("Application could not be opened: {e}"))
             }
-            ["v1", "launch-desktop", workspace, application_id] => {
+            [
+                "v1",
+                "launch-desktop",
+                workspace,
+                folders,
+                application_id,
+                name,
+            ] => {
                 let Some(index) = parse_workspace(workspace, self.workspace_models.len())
                     .filter(|index| self.workspace_active[*index])
                 else {
                     return Err("That Workspace is not available.".to_owned());
                 };
-                self.launch_desktop_application(index, application_id)
+                if requesting_workspace != Some(index) {
+                    return Err("Applications belong to another Workspace context.".to_owned());
+                }
+                // The supervisor must find the entry that Applications showed.
+                let person = self.workspace_runtime_policies[index]
+                    .as_ref()
+                    .is_some_and(SealedWorkspacePolicy::has_home_of_person);
+                if *folders != desktop_entry::folders_label(person) {
+                    return Err("The applications of this Workspace changed.".to_owned());
+                }
+                let name = decode_hex_text(name, desktop_entry::NAME_LIMIT)
+                    .ok_or_else(|| "That application is invalid.".to_owned())?;
+                self.launch_desktop_application(index, application_id, name)
                     .map_err(|error| format!("That application could not be opened: {error}"))
             }
             ["v1", "open-path", workspace, path] => {
@@ -8075,6 +8097,7 @@ impl State {
         &mut self,
         workspace: usize,
         application_id: &str,
+        name: String,
     ) -> io::Result<()> {
         let (server_stream, client_stream) = UnixStream::pair()?;
         fcntl_setfd(&client_stream, FdFlags::empty())?;
@@ -8089,6 +8112,7 @@ impl State {
         self.client_workspaces.insert(client.id(), workspace);
         let request = DesktopLaunchRequest::new(
             application_id.to_owned(),
+            name,
             self.preferences.application_scale_percent,
             match self.preferences.appearance_for(workspace) {
                 AppearanceMode::Dark => ApplicationAppearance::Dark,

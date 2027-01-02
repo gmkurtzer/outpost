@@ -2,7 +2,6 @@ use std::{
     collections::BTreeSet,
     env,
     ffi::OsStr,
-    fs,
     io::{self, Write},
     mem::MaybeUninit,
     os::unix::ffi::OsStringExt,
@@ -17,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use outpost_platform::{SealedWorkspacePolicy, WorkspacePolicy};
+use outpost_platform::{SealedWorkspacePolicy, WorkspacePolicy, desktop_entry};
 use outpost_workspace::{
     ApplicationAppearance, ApplicationLaunch, ReceivedRequest, SupervisorChannel,
     SupervisorRequest, clear_close_on_exec,
@@ -298,17 +297,20 @@ fn serve(
         }
         SupervisorRequest::LaunchDesktop(request) => {
             *launch_sequence = launch_sequence.wrapping_add(1);
-            if !outpost_desktop_application_is_installed(&request.application_id) {
-                return Err("the requested Outpost application is not installed".into());
-            }
+            // Applications has checked that the person can execute the program.
+            let entry = desktop_entry::installed_as(
+                &request.application_id,
+                &request.name,
+                &desktop_entry::folders(policy.has_home_of_person()),
+                |_| true,
+            )
+            .ok_or("the requested application is not installed")?;
             let wayland_socket = received
                 .wayland_socket
                 .ok_or("desktop launch request omitted its Wayland socket")?;
             clear_close_on_exec(wayland_socket.as_raw_fd())?;
-            let mut command = Command::new("gtk-launch");
-            command.arg(&request.application_id);
             children.push(spawn_path_command(
-                command,
+                desktop_entry::command(&entry),
                 policy.profile().is_disposable(),
                 request.application_scale_percent,
                 request.appearance,
@@ -768,52 +770,6 @@ fn spawn_path_command(
         command.pre_exec(unblock_child_exit_signal);
     }
     command.spawn()
-}
-
-fn outpost_desktop_application_is_installed(application_id: &str) -> bool {
-    application_data_dirs().into_iter().any(|directory| {
-        let path = directory.join(application_id);
-        let Ok(contents) = fs::read_to_string(path) else {
-            return false;
-        };
-        launchable_outpost_desktop_entry(&contents)
-    })
-}
-
-fn launchable_outpost_desktop_entry(contents: &str) -> bool {
-    let mut in_desktop_entry = false;
-    let mut application = false;
-    let mut outpost_id = false;
-    let mut hidden = false;
-    for line in contents.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_desktop_entry = line == "[Desktop Entry]";
-            continue;
-        }
-        if !in_desktop_entry {
-            continue;
-        }
-        application |= line == "Type=Application";
-        hidden |= matches!(line, "Hidden=true" | "NoDisplay=true");
-        outpost_id |= line
-            .strip_prefix("X-Outpost-Application-ID=")
-            .is_some_and(|id| !id.trim().is_empty());
-    }
-    application && outpost_id && !hidden
-}
-
-fn application_data_dirs() -> Vec<PathBuf> {
-    let mut directories = Vec::new();
-    if let Some(data_home) = env::var_os("XDG_DATA_HOME") {
-        directories.push(PathBuf::from(data_home).join("applications"));
-    } else if let Some(home) = env::var_os("HOME") {
-        directories.push(PathBuf::from(home).join(".local/share/applications"));
-    }
-    let data_dirs =
-        env::var_os("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    directories
-        .extend(env::split_paths(&data_dirs).map(|directory| directory.join("applications")));
-    directories
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1332,6 +1288,7 @@ fn signal_process_group(pid: u32, signal: i32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn a_missing_file_refuses_only_its_own_request() {
@@ -1397,19 +1354,6 @@ mod tests {
             assert_eq!(command.get_args().count(), 0);
         }
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn desktop_launch_requires_visible_outpost_application_configuration() {
-        assert!(launchable_outpost_desktop_entry(
-            "[Desktop Entry]\nType=Application\nName=Stacks\nX-Outpost-Application-ID=stacks\n"
-        ));
-        assert!(!launchable_outpost_desktop_entry(
-            "[Desktop Entry]\nType=Application\nName=Other\n"
-        ));
-        assert!(!launchable_outpost_desktop_entry(
-            "[Desktop Entry]\nType=Application\nHidden=true\nX-Outpost-Application-ID=hidden\n"
-        ));
     }
 
     #[test]

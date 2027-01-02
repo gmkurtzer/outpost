@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod desktop_entry;
 pub mod flatpak;
 pub mod idle;
 pub mod monitors;
@@ -1246,6 +1247,12 @@ impl SealedWorkspacePolicy {
 
     pub fn capability_allowed(&self, capability: WorkspaceCapability) -> bool {
         !self.policy.denied_capabilities.contains(&capability)
+    }
+
+    /// Other Workspaces have a home folder of their own.
+    pub fn has_home_of_person(&self) -> bool {
+        self.profile() == WorkspaceProfile::HostAccess
+            && self.capability_allowed(WorkspaceCapability::PersistentStorage)
     }
 
     pub fn disabled_capabilities(&self) -> &BTreeSet<WorkspaceCapability> {

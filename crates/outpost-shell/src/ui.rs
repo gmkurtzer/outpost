@@ -1,12 +1,14 @@
+use gtk::gio::BytesIcon;
 use gtk::{
     Align, Box as GtkBox, Button, Image, Label, Orientation, PolicyType, Popover, Revealer,
     RevealerTransitionType, ScrolledWindow, SearchEntry, Separator, Widget, prelude::*,
 };
+use outpost_platform::desktop_entry;
 use outpost_tokens::{
     CONTROL_TARGET, PANEL_HEIGHT, PANEL_OUTPUT_PERCENT, PANEL_WIDTH, STATUS_CLUSTER_SPACING,
     STATUS_CONTROL_TARGET, STATUS_ICON_SIZE,
 };
-use std::{rc::Rc, time::Duration};
+use std::{path::Path, rc::Rc, time::Duration};
 
 #[derive(Clone)]
 pub struct PanelButton {
@@ -167,6 +169,19 @@ fn animated_popdown(popover: &Popover) {
         Duration::from_millis(u64::from(PANEL_CONTRACT.transition_ms)),
         move || popover.popdown(),
     );
+}
+
+/// A desktop entry names its icon, or gives the full path of a picture. A pipe or a
+/// file above 1 MiB must not hold the desktop, so GTK gets the contents.
+pub fn program_image(icon: &str) -> Image {
+    const MAX_PICTURE_BYTES: u64 = 1024 * 1024;
+    if !Path::new(icon).is_absolute() {
+        Image::from_icon_name(icon)
+    } else if let Ok(picture) = desktop_entry::read_regular(Path::new(icon), MAX_PICTURE_BYTES) {
+        Image::from_gicon(&BytesIcon::new(&gtk::glib::Bytes::from_owned(picture)))
+    } else {
+        Image::from_icon_name("application-x-executable")
+    }
 }
 
 pub fn icon_button(icon: &str, tooltip: &str) -> Button {
