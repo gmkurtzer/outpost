@@ -283,6 +283,10 @@ fn connect_command(
 }
 
 fn present_power(parent: &ApplicationWindow) {
+    power_dialog(parent, crate::idle_settings::suspend_problem());
+}
+
+fn power_dialog(parent: &ApplicationWindow, suspend_problem: Option<&str>) {
     let _ = fs::remove_file(outpost_tokens::runtime_path("outpost-power-dialog"));
     let Some(app) = parent.application() else {
         return;
@@ -302,7 +306,7 @@ fn present_power(parent: &ApplicationWindow) {
         .modal(true)
         .decorated(false)
         .default_width(420)
-        .default_height(400)
+        .default_height(468)
         .build();
     window.add_css_class("outpost-overview-window");
     let content = GtkBox::new(Orientation::Vertical, 10);
@@ -315,6 +319,11 @@ fn present_power(parent: &ApplicationWindow) {
     let status = workflow_status();
     for (title, detail, command) in [
         ("Lock", "Secure this session", "v1 overview-action lock\n"),
+        (
+            "Suspend",
+            suspend_problem.unwrap_or("Lock and put this computer to sleep"),
+            "v1 overview-action suspend\n",
+        ),
         (
             "Log Out",
             "End this Outpost session",
@@ -344,6 +353,7 @@ fn present_power(parent: &ApplicationWindow) {
         if title == "Power Off" {
             button.add_css_class("destructive-action");
         }
+        button.set_sensitive(title != "Suspend" || suspend_problem.is_none());
         connect_command(&button, command, &status, Some(&window));
         content.append(&button);
     }
@@ -714,6 +724,29 @@ pub(crate) mod tests {
             ],
             "cancel and hover dispatch no actions"
         );
+        let panels = || {
+            let windows = app.windows().into_iter();
+            windows
+                .filter(|w| w.title().as_deref() == Some("Power and session"))
+                .count()
+        };
+        let parent = footer.clone().downcast::<ApplicationWindow>().unwrap();
+        power_dialog(&parent, Some("This computer cannot sleep"));
+        let panel = window(&app, "Power and session");
+        assert!(!button(&panel, "Suspend").is_sensitive());
+        panel.close();
+        settle();
+        power_dialog(&parent, None);
+        let panel = window(&app, "Power and session");
+        panel.fullscreen();
+        settle();
+        let before = commands.lock().unwrap().len();
+        click(&panel, &button(&panel, "Suspend"));
+        assert_eq!(
+            commands.lock().unwrap()[before..],
+            ["v1 overview-action suspend\n"]
+        );
+        assert_eq!(panels(), 0);
         // A short power press arrives as a compositor runtime-file request.
         fs::write(outpost_tokens::runtime_path("outpost-power-dialog"), b"").unwrap();
         settle();

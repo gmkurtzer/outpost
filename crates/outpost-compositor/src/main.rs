@@ -497,7 +497,7 @@ fn shell_command_capability(words: &[&str]) -> Option<WorkspaceCapability> {
             ..,
         ] => Some(WorkspaceCapability::Theming),
         ["v1", "session-action", "restart" | "poweroff"]
-        | ["v1", "overview-action", "restart" | "power-off"] => {
+        | ["v1", "overview-action", "suspend" | "restart" | "power-off"] => {
             Some(WorkspaceCapability::PowerActions)
         }
         [
@@ -3060,6 +3060,7 @@ enum OverviewMenuAction {
 enum OverviewPowerAction {
     Lock,
     Logout,
+    Suspend,
     Restart,
     PowerOff,
 }
@@ -7295,6 +7296,7 @@ impl State {
                     "new-workspace" => self.open_workspace_creation(),
                     "lock" => self.apply_overview_power_action(OverviewPowerAction::Lock),
                     "logout" => self.apply_overview_power_action(OverviewPowerAction::Logout),
+                    "suspend" => self.apply_overview_power_action(OverviewPowerAction::Suspend),
                     "restart" => self.apply_overview_power_action(OverviewPowerAction::Restart),
                     "power-off" => self.apply_overview_power_action(OverviewPowerAction::PowerOff),
                     _ => Err("Unknown Overview action.".into()),
@@ -9443,14 +9445,19 @@ impl State {
             OverviewPowerAction::Logout => self
                 .start_session_action(SessionAction::Logout)
                 .map_err(|error| format!("Log out could not be started: {error}")),
-            OverviewPowerAction::Restart | OverviewPowerAction::PowerOff => {
+            OverviewPowerAction::Suspend
+            | OverviewPowerAction::Restart
+            | OverviewPowerAction::PowerOff => {
                 if !self
                     .machine_policy
                     .capability_allowed(WorkspaceCapability::PowerActions)
                 {
                     return Err("Power actions are disabled by administrator policy.".to_owned());
                 }
-                let action = if action == OverviewPowerAction::Restart {
+                let action = if action == OverviewPowerAction::Suspend {
+                    self.idle_runtime.request_suspend();
+                    return Ok(());
+                } else if action == OverviewPowerAction::Restart {
                     SessionAction::Restart
                 } else {
                     SessionAction::PowerOff
@@ -17220,6 +17227,10 @@ mod tests {
         );
         assert_eq!(
             shell_command_capability(&["v1", "session-action", "poweroff"]),
+            Some(WorkspaceCapability::PowerActions)
+        );
+        assert_eq!(
+            shell_command_capability(&["v1", "overview-action", "suspend"]),
             Some(WorkspaceCapability::PowerActions)
         );
         assert_eq!(

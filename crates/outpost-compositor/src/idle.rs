@@ -90,6 +90,7 @@ pub struct Runtime {
     pub on_battery: Option<bool>,
     pub next_power_poll: Instant,
     pub attempted: bool,
+    suspend_requested: bool,
     pub display_asleep: bool,
     pub display_attempted: bool,
     pub locking_since: Option<Instant>,
@@ -106,6 +107,7 @@ impl Runtime {
             on_battery: None,
             next_power_poll: now,
             attempted: false,
+            suspend_requested: false,
             display_asleep: false,
             display_attempted: false,
             locking_since: None,
@@ -117,8 +119,11 @@ impl Runtime {
         self.last_input = now;
         self.attempted = false;
         self.display_attempted = false;
-        self.locking_since = None;
-        self.sleep_fade = None;
+        // A requested suspend goes on while the pointer still moves.
+        if !self.suspend_requested {
+            self.locking_since = None;
+            self.sleep_fade = None;
+        }
     }
     pub fn held(&mut self, kind: u8, code: u32, pressed: bool) {
         if pressed {
@@ -127,7 +132,21 @@ impl Runtime {
             self.held.remove(&(kind, code));
         }
     }
+    /// Suspend from the Power dialog: locks and fades like the idle suspend,
+    /// without its timeout and its inhibitors.
+    pub fn request_suspend(&mut self) {
+        self.suspend_requested = true;
+    }
+    /// The computer slept or the attempt failed. Input after that must not
+    /// start the request again.
+    pub fn suspend_finished(&mut self) {
+        self.attempted = true;
+        self.suspend_requested = false;
+    }
     pub fn due(&self, now: Instant, settings: &Settings) -> bool {
+        if self.suspend_requested {
+            return true;
+        }
         let timeout = match self.on_battery {
             Some(true) => settings.sleep_battery_seconds,
             Some(false) => settings.sleep_ac_seconds,
@@ -171,8 +190,13 @@ impl Runtime {
         }
         failure
     }
+    /// False only while the worker has another request to take first. Without a
+    /// worker no later attempt can succeed, so the request ends as well.
     pub fn suspend(&mut self) -> bool {
-        self.worker.requests.try_send(Request::Suspend).is_ok()
+        !matches!(
+            self.worker.requests.try_send(Request::Suspend),
+            Err(mpsc::TrySendError::Full(_))
+        )
     }
 }
 enum Request {
@@ -394,6 +418,46 @@ mod tests {
         r.on_battery = None;
         r.attempted = false;
         assert!(!r.due(start + Duration::from_secs(2000), &s));
+    }
+    #[test]
+    fn requested_suspend_needs_no_timeout_and_happens_once() {
+        let mut r = Runtime::new().unwrap();
+        let start = r.last_input;
+        let s = Settings::default();
+        r.attempted = true;
+        assert!(!r.due(start, &s));
+        r.request_suspend();
+        r.held(0, 28, true);
+        assert!(r.due(start, &s));
+        r.locking_since = Some(start);
+        r.sleep_fade = Some(SleepFade::new(start));
+        for step in 1..=6 {
+            r.activity(start + Duration::from_millis(100 * step));
+        }
+        assert!(r.due(start, &s), "a moving pointer keeps the request");
+        assert_eq!(r.locking_since, Some(start));
+        let fade = r.sleep_fade.as_mut().expect("motion keeps the fade");
+        assert_eq!(fade.alpha(start + Duration::from_millis(600), false), 1.0);
+        fade.black_submitted = true;
+        assert!(fade.ready(false));
+        r.suspend_finished();
+        r.held(0, 28, false);
+        r.activity(start);
+        assert!(!r.due(start, &s), "input after waking up starts nothing");
+        assert!(
+            r.sleep_fade.is_none(),
+            "input after waking up shows the screen"
+        );
+    }
+    #[test]
+    fn suspend_waits_for_a_busy_worker_and_gives_up_without_one() {
+        let mut r = Runtime::new().unwrap();
+        let (requests, queue) = mpsc::sync_channel(1);
+        r.worker.requests = requests;
+        assert!(r.suspend());
+        assert!(!r.suspend(), "the queue is full, the next turn tries again");
+        drop(queue);
+        assert!(r.suspend());
     }
     #[test]
     fn login_display_blanks_after_five_minutes_and_rearms_on_input() {

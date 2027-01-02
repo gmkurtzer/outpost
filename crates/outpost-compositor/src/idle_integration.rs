@@ -183,7 +183,7 @@ impl State {
         if power_allowed && self.idle_runtime.due(now, &self.preferences.idle) {
             if self.idle_runtime.locking_since.is_none() {
                 if let Err(error) = self.lock_session() {
-                    self.idle_runtime.attempted = true;
+                    self.idle_runtime.suspend_finished();
                     self.idle_error(error);
                     return;
                 }
@@ -202,7 +202,7 @@ impl State {
                     .is_some_and(|fade| fade.ready(self.output.flip_pending))
                     && self.idle_runtime.suspend()
                 {
-                    self.idle_runtime.attempted = true;
+                    self.idle_runtime.suspend_finished();
                     self.idle_runtime.locking_since = None;
                 }
             } else if self
@@ -210,7 +210,7 @@ impl State {
                 .locking_since
                 .is_some_and(|at| now.saturating_duration_since(at) > Duration::from_secs(5))
             {
-                self.idle_runtime.attempted = true;
+                self.idle_runtime.suspend_finished();
                 self.idle_error("Sleep canceled because the lock screen is not ready.".into());
             }
         }

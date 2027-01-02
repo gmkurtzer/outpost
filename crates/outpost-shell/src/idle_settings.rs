@@ -46,6 +46,17 @@ pub fn display_sleep() -> GtkBox {
         saved().display_sleep_seconds,
     )
 }
+/// Why Suspend would fail now. The kernel lists its sleep modes, or nothing when
+/// it cannot sleep. A mode that is missing in the list falls back to the default.
+pub fn suspend_problem() -> Option<&'static str> {
+    sleep_problem(&fs::read_to_string("/sys/power/mem_sleep").unwrap_or_default())
+}
+fn sleep_problem(available: &str) -> Option<&'static str> {
+    available
+        .trim()
+        .is_empty()
+        .then_some("This computer cannot sleep")
+}
 pub fn power_settings() -> GtkBox {
     let page = GtkBox::new(Orientation::Vertical, 14);
     let settings = saved();
@@ -183,4 +194,16 @@ pub fn hot_corners() -> GtkBox {
     page.append(&layout);
     page.append(&information_row("Disable sleep", "Prevents both display sleep and automatic system sleep. Administrator-required locking always remains active."));
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suspend_needs_a_computer_that_can_sleep() {
+        assert_eq!(sleep_problem("[s2idle]\n"), None);
+        assert_eq!(sleep_problem("s2idle [deep]\n"), None);
+        assert_eq!(sleep_problem("\n"), Some("This computer cannot sleep"));
+    }
 }

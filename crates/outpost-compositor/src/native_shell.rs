@@ -392,7 +392,7 @@ fn native_shell_geometry(size: Size<i32, Physical>, role: NativeRole) -> CoreRec
         }
         NativeRole::Power => {
             let width = (size.w - 32).clamp(1, 420);
-            let height = (size.h - 32).clamp(1, 400);
+            let height = (size.h - 32).clamp(1, 468);
             CoreRect::new((size.w - width) / 2, (size.h - height) / 2, width, height)
         }
         NativeRole::Settings => native_window_geometry(size, true),

@@ -1232,6 +1232,9 @@ pub fn shell_stylesheet_for_accessibility(appearance: Appearance, high_contrast:
         button.outpost-profile-tile:focus-visible {{ outline: 2px solid {accent}; outline-offset: 3px; }}
         button.outpost-profile-tile:disabled {{ opacity: 0.45; }}
         button.outpost-overview-action {{ min-width: 0; min-height: 0; background: transparent; background-image: none; color: {text}; border: 1px solid transparent; border-radius: 8px; padding: 8px 12px; box-shadow: none; }}
+        button.outpost-overview-action:disabled {{ opacity: 1; }}
+        button.outpost-overview-action:disabled label {{ color: {text}; }}
+        button.outpost-overview-action:disabled label:first-child {{ opacity: 0.7; }}
         button.outpost-overview-action:hover {{ background: alpha({text}, 0.04); box-shadow: none; }}
         button.outpost-overview-action:active {{ background: alpha({canvas}, 0.70); border-color: alpha({canvas}, 0.8); box-shadow: inset 0 2px 3px rgba(0,0,0,0.32), inset 0 -1px alpha({text}, 0.18); }}
         button.outpost-overview-action:focus-visible {{ outline: 2px solid {text}; outline-offset: -3px; }}
